@@ -1,14 +1,14 @@
 import Foundation
 import Combine
 
-enum MenuBarMetricMode: String, CaseIterable, Identifiable {
+public enum MenuBarMetricMode: String, CaseIterable, Identifiable {
     case lowest = "lowest"
     case fiveHour = "5h"
     case weekly = "weekly"
 
-    var id: String { rawValue }
+    public var id: String { rawValue }
 
-    var label: String {
+    public var label: String {
         switch self {
         case .lowest: return "Lowest (5h / Weekly)"
         case .fiveHour: return "5-hour Session"
@@ -17,13 +17,13 @@ enum MenuBarMetricMode: String, CaseIterable, Identifiable {
     }
 }
 
-enum MenuBarLayoutMode: String, CaseIterable, Identifiable {
+public enum MenuBarLayoutMode: String, CaseIterable, Identifiable {
     case separate = "separate"
     case merged = "merged"
 
-    var id: String { rawValue }
+    public var id: String { rawValue }
 
-    var label: String {
+    public var label: String {
         switch self {
         case .separate: return "Separate icon per provider"
         case .merged: return "Single compact icon"
@@ -31,15 +31,15 @@ enum MenuBarLayoutMode: String, CaseIterable, Identifiable {
     }
 }
 
-enum PopoverSelection: String, CaseIterable, Identifiable {
+public enum PopoverSelection: String, CaseIterable, Identifiable {
     case claude
     case openai
     case antigravity
     case all
 
-    var id: String { rawValue }
+    public var id: String { rawValue }
 
-    var label: String {
+    public var label: String {
         switch self {
         case .claude: return "Claude"
         case .openai: return "OpenAI"
@@ -48,7 +48,7 @@ enum PopoverSelection: String, CaseIterable, Identifiable {
         }
     }
 
-    init(provider: SubscriptionProvider) {
+    public init(provider: SubscriptionProvider) {
         switch provider {
         case .claude: self = .claude
         case .openai: self = .openai
@@ -56,7 +56,7 @@ enum PopoverSelection: String, CaseIterable, Identifiable {
         }
     }
 
-    var provider: SubscriptionProvider? {
+    public var provider: SubscriptionProvider? {
         switch self {
         case .claude: return .claude
         case .openai: return .openai
@@ -67,8 +67,8 @@ enum PopoverSelection: String, CaseIterable, Identifiable {
 }
 
 @MainActor
-final class Preferences: ObservableObject {
-    static let shared = Preferences()
+public final class Preferences: ObservableObject {
+    public static let shared = Preferences()
 
     private enum Keys {
         static let enabledProviders = "enabledProviders"
@@ -82,50 +82,51 @@ final class Preferences: ObservableObject {
         static let customAccounts = "customAccounts"
     }
 
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
+    private let manageLaunchAgent: Bool
     private static let launchAgentLabel = "com.mattmatson.aiusage"
 
-    @Published var claudeEnabled: Bool {
+    @Published public var claudeEnabled: Bool {
         didSet { saveEnabledProviders() }
     }
-    @Published var openaiEnabled: Bool {
+    @Published public var openaiEnabled: Bool {
         didSet { saveEnabledProviders() }
     }
-    @Published var antigravityEnabled: Bool {
+    @Published public var antigravityEnabled: Bool {
         didSet { saveEnabledProviders() }
     }
 
-    @Published var menuBarMetric: MenuBarMetricMode {
+    @Published public var menuBarMetric: MenuBarMetricMode {
         didSet { defaults.set(menuBarMetric.rawValue, forKey: Keys.menuBarMetric) }
     }
 
-    @Published var menuBarLayout: MenuBarLayoutMode {
+    @Published public var menuBarLayout: MenuBarLayoutMode {
         didSet { defaults.set(menuBarLayout.rawValue, forKey: Keys.menuBarLayout) }
     }
 
-    @Published var showProviderGlyph: Bool {
+    @Published public var showProviderGlyph: Bool {
         didSet { defaults.set(showProviderGlyph, forKey: Keys.showProviderGlyph) }
     }
 
-    @Published var refreshIntervalSeconds: Int {
+    @Published public var refreshIntervalSeconds: Int {
         didSet { defaults.set(refreshIntervalSeconds, forKey: Keys.refreshIntervalSeconds) }
     }
 
-    @Published var customAgyPath: String {
+    @Published public var customAgyPath: String {
         didSet { defaults.set(customAgyPath, forKey: Keys.customAgyPath) }
     }
 
-    @Published var selectedPopoverView: PopoverSelection {
+    @Published public var selectedPopoverView: PopoverSelection {
         didSet { defaults.set(selectedPopoverView.rawValue, forKey: Keys.selectedPopoverView) }
     }
 
     /// Active subaccount ID selected for each provider category.
-    @Published var selectedAccountIDs: [String: String] {
+    @Published public var selectedAccountIDs: [String: String] {
         didSet { defaults.set(selectedAccountIDs, forKey: Keys.selectedAccountIDs) }
     }
 
     /// User-added custom subaccounts (isolated login profiles or linked directories/files).
-    @Published var customAccounts: [CustomAccountRecord] {
+    @Published public var customAccounts: [CustomAccountRecord] {
         didSet {
             if let data = try? JSONEncoder().encode(customAccounts) {
                 defaults.set(data, forKey: Keys.customAccounts)
@@ -133,15 +134,15 @@ final class Preferences: ObservableObject {
         }
     }
 
-    @Published var launchAtLogin: Bool {
+    @Published public var launchAtLogin: Bool {
         didSet {
-            if launchAtLogin != oldValue {
+            if launchAtLogin != oldValue, manageLaunchAgent {
                 setLaunchAgentEnabled(launchAtLogin)
             }
         }
     }
 
-    var enabledProviders: [SubscriptionProvider] {
+    public var enabledProviders: [SubscriptionProvider] {
         var result: [SubscriptionProvider] = []
         if claudeEnabled { result.append(.claude) }
         if openaiEnabled { result.append(.openai) }
@@ -149,7 +150,7 @@ final class Preferences: ObservableObject {
         return result.isEmpty ? SubscriptionProvider.allCases : result
     }
 
-    func isEnabled(_ provider: SubscriptionProvider) -> Bool {
+    public func isEnabled(_ provider: SubscriptionProvider) -> Bool {
         switch provider {
         case .claude: return claudeEnabled
         case .openai: return openaiEnabled
@@ -157,22 +158,22 @@ final class Preferences: ObservableObject {
         }
     }
 
-    func selectedAccountID(for provider: SubscriptionProvider) -> String? {
+    public func selectedAccountID(for provider: SubscriptionProvider) -> String? {
         selectedAccountIDs[provider.rawValue]
     }
 
-    func selectAccount(_ accountID: String, for provider: SubscriptionProvider) {
+    public func selectAccount(_ accountID: String, for provider: SubscriptionProvider) {
         if selectedAccountIDs[provider.rawValue] != accountID {
             selectedAccountIDs[provider.rawValue] = accountID
         }
     }
 
-    func addCustomAccount(_ record: CustomAccountRecord) {
+    public func addCustomAccount(_ record: CustomAccountRecord) {
         customAccounts.append(record)
         selectAccount(record.id, for: record.provider)
     }
 
-    func removeCustomAccount(id: String) {
+    public func removeCustomAccount(id: String) {
         guard let index = customAccounts.firstIndex(where: { $0.id == id }) else { return }
         let removed = customAccounts.remove(at: index)
 
@@ -193,12 +194,12 @@ final class Preferences: ObservableObject {
         }
     }
 
-    static var managedProfilesRoot: URL {
+    public static var managedProfilesRoot: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/AIUsage/profiles", isDirectory: true)
     }
 
-    static func createManagedProfileDirectory(for provider: SubscriptionProvider) throws -> URL {
+    public static func createManagedProfileDirectory(for provider: SubscriptionProvider) throws -> URL {
         let dir = managedProfilesRoot
             .appendingPathComponent(provider.rawValue, isDirectory: true)
             .appendingPathComponent(UUID().uuidString.lowercased(), isDirectory: true)
@@ -210,7 +211,9 @@ final class Preferences: ObservableObject {
         return dir
     }
 
-    private init() {
+    public init(defaults: UserDefaults = .standard, manageLaunchAgent: Bool = true) {
+        self.defaults = defaults
+        self.manageLaunchAgent = manageLaunchAgent
         if let saved = defaults.stringArray(forKey: Keys.enabledProviders) {
             let set = Set(saved)
             self.claudeEnabled = set.contains(SubscriptionProvider.claude.rawValue)

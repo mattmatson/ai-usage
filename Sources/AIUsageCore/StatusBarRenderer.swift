@@ -1,10 +1,10 @@
 import AppKit
 import Foundation
 
-enum StatusBarRenderer {
+public enum StatusBarRenderer {
     /// Applies a crisp `93% •` (with optional leading template provider glyph) to an `NSStatusBarButton`.
     @MainActor
-    static func configure(
+    public static func configure(
         button: NSStatusBarButton,
         provider: SubscriptionProvider?,
         percentText: String,

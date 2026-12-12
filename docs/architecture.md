@@ -2,15 +2,17 @@
 
 ## Overview
 
-**AI Usage** is a pure Swift (`SwiftPM`) macOS menu bar application with zero external package dependencies. It uses AppKit (`NSStatusItem`, `NSPopover`, `NSMenu`, `NSOpenPanel`) for menu bar chrome and window management, hosting a SwiftUI view hierarchy (`PopoverView`) inside `NSPopover`.
+**AI Usage** is a pure Swift (`SwiftPM`) macOS menu bar application with zero external package dependencies. Core logic and views live in the `AIUsageCore` library target so everything can be unit-tested offline via `swift test`, while the thin `AIUsage` executable target wires up AppKit (`NSStatusItem`, `NSPopover`, `NSMenu`, `NSOpenPanel`) and CLI flags (`--check`, `--render-screenshots`).
 
 ```text
-AppMain (AppDelegate)
-  ├── Preferences (@MainActor, UserDefaults + LaunchAgent plist)
-  ├── UsageService (@MainActor state + nonisolated TaskGroup fetchers)
-  │     └── AccountDiscovery (local account enumeration, dedupe & freshness ranking)
-  ├── NSStatusItem(s) ← StatusBarRenderer (template glyph + attributed % + non-template dot)
-  └── NSPopover ← NSHostingController<PopoverView>
+AIUsage (executable: AppMain / AppDelegate)
+  └── AIUsageCore (library target, tested by AIUsageTests)
+        ├── Preferences (@MainActor, UserDefaults + LaunchAgent plist)
+        ├── UsageService (@MainActor state + nonisolated TaskGroup fetchers & parsers)
+        │     └── AccountDiscovery (local account enumeration, dedupe & freshness ranking)
+        ├── StatusBarRenderer (template glyph + attributed % + non-template dot)
+        ├── PopoverView (SwiftUI cards, subaccount switcher, inline Settings)
+        └── DocScreenshotRenderer (offscreen NSWindow 2x Retina screenshot generator)
 ```
 
 ## Key Design Decisions
@@ -46,7 +48,7 @@ Both the filled remaining bar and the vertical pace tick mark measure from the l
 
 ## Adding a New Provider
 
-1. Add a case to `SubscriptionProvider` (and `PopoverSelection`) in `Sources/AIUsage/Models.swift` and `Preferences.swift`, plus an enabled toggle in `Preferences`.
+1. Add a case to `SubscriptionProvider` (and `PopoverSelection`) in `Sources/AIUsageCore/Models.swift` and `Preferences.swift`, plus an enabled toggle in `Preferences`.
 2. Add credential source variant(s) to `AccountSource` in `Models.swift` and discovery logic in `AccountDiscovery.swift`.
-3. Implement a fetcher in `UsageService.swift` returning `AccountSnapshot` with normalized `QuotaWindow` entries (`remainingFraction` in `0...1`).
-4. Wire the new toggle in `SettingsPaneView` (`PopoverView.swift`) and confirm live parsing via `AIUsage --check`.
+3. Implement a fetcher and pure `parseUsageJSON` helper in `UsageService.swift` returning `AccountSnapshot` with normalized `QuotaWindow` entries (`remainingFraction` in `0...1`).
+4. Wire the new toggle in `SettingsPaneView` (`PopoverView.swift`), add offline unit tests in `Tests/AIUsageTests/`, and confirm live parsing via `swift run AIUsage --check`.

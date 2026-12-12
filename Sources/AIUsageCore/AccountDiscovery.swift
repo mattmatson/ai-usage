@@ -1,12 +1,24 @@
 import Foundation
 import AppKit
 
-enum AccountDiscovery {
-    static func discoverAll(customAccounts: [CustomAccountRecord]) -> [SubscriptionProvider: [ProviderAccount]] {
+public enum AccountDiscovery {
+    public static func discoverAll(
+        customAccounts: [CustomAccountRecord],
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> [SubscriptionProvider: [ProviderAccount]] {
         [
-            .claude: discoverClaude(custom: customAccounts.filter { $0.provider == .claude }),
-            .openai: discoverOpenAI(custom: customAccounts.filter { $0.provider == .openai }),
-            .antigravity: discoverAntigravity(custom: customAccounts.filter { $0.provider == .antigravity })
+            .claude: discoverClaude(
+                custom: customAccounts.filter { $0.provider == .claude },
+                home: homeDirectory
+            ),
+            .openai: discoverOpenAI(
+                custom: customAccounts.filter { $0.provider == .openai },
+                home: homeDirectory
+            ),
+            .antigravity: discoverAntigravity(
+                custom: customAccounts.filter { $0.provider == .antigravity },
+                home: homeDirectory
+            )
         ]
     }
 
@@ -28,9 +40,8 @@ enum AccountDiscovery {
         return cfg.oauthAccount?.emailAddress ?? cfg.oauthAccount?.displayName
     }
 
-    private static func discoverClaude(custom: [CustomAccountRecord]) -> [ProviderAccount] {
+    private static func discoverClaude(custom: [CustomAccountRecord], home: URL) -> [ProviderAccount] {
         let fm = FileManager.default
-        let home = fm.homeDirectoryForCurrentUser
         var accounts: [ProviderAccount] = []
         var seenPaths: Set<String> = []
 
@@ -160,10 +171,7 @@ enum AccountDiscovery {
         let isDefaultHome: Bool
     }
 
-    private static func discoverOpenAI(custom: [CustomAccountRecord]) -> [ProviderAccount] {
-        let fm = FileManager.default
-        let home = fm.homeDirectoryForCurrentUser
-
+    private static func discoverOpenAI(custom: [CustomAccountRecord], home: URL) -> [ProviderAccount] {
         // Workspace labels dictionary from CodexBar if present (e.g. Personal, Broadwing)
         let workspacesURL = home.appendingPathComponent("Library/Application Support/CodexBar/codex-openai-workspaces.json")
         let workspaceLabels: [String: String] = {
@@ -405,9 +413,8 @@ enum AccountDiscovery {
 
     // MARK: - Antigravity Discovery
 
-    private static func discoverAntigravity(custom: [CustomAccountRecord]) -> [ProviderAccount] {
+    private static func discoverAntigravity(custom: [CustomAccountRecord], home: URL) -> [ProviderAccount] {
         let fm = FileManager.default
-        let home = fm.homeDirectoryForCurrentUser
         var accounts: [ProviderAccount] = []
 
         accounts.append(ProviderAccount(
@@ -497,7 +504,7 @@ enum AccountDiscovery {
     // MARK: - Interactive Terminal Login for New Isolated Profiles
 
     @MainActor
-    static func launchInteractiveSignIn(
+    public static func launchInteractiveSignIn(
         provider: SubscriptionProvider,
         profileDir: URL,
         customAgyPath: String

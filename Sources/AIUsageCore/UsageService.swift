@@ -4,11 +4,11 @@ import AppKit
 import CryptoKit
 
 @MainActor
-final class UsageService: ObservableObject {
-    @Published private(set) var accountsByProvider: [SubscriptionProvider: [ProviderAccount]] = [:]
-    @Published private(set) var snapshotsByAccountID: [String: AccountSnapshot] = [:]
-    @Published private(set) var isRefreshing: Bool = false
-    @Published private(set) var lastUpdated: Date?
+public final class UsageService: ObservableObject {
+    @Published public private(set) var accountsByProvider: [SubscriptionProvider: [ProviderAccount]] = [:]
+    @Published public private(set) var snapshotsByAccountID: [String: AccountSnapshot] = [:]
+    @Published public private(set) var isRefreshing: Bool = false
+    @Published public private(set) var lastUpdated: Date?
 
     private let preferences: Preferences
     private var timer: Timer?
@@ -16,12 +16,26 @@ final class UsageService: ObservableObject {
     private var wakeObserver: NSObjectProtocol?
     private var refreshTask: Task<Void, Never>?
 
-    init(preferences: Preferences) {
+    public init(preferences: Preferences) {
         self.preferences = preferences
         reloadAccounts()
         setupObservers()
         restartTimer()
         refresh(force: true)
+    }
+
+    /// Deterministic offline initializer for previews, tests, and documentation screenshot rendering.
+    public init(
+        preferences: Preferences,
+        previewAccounts: [SubscriptionProvider: [ProviderAccount]],
+        previewSnapshots: [String: AccountSnapshot],
+        lastUpdated: Date = Date()
+    ) {
+        self.preferences = preferences
+        self.accountsByProvider = previewAccounts
+        self.snapshotsByAccountID = previewSnapshots
+        self.lastUpdated = lastUpdated
+        self.isRefreshing = false
     }
 
     deinit {
@@ -31,11 +45,11 @@ final class UsageService: ObservableObject {
         }
     }
 
-    func accounts(for provider: SubscriptionProvider) -> [ProviderAccount] {
+    public func accounts(for provider: SubscriptionProvider) -> [ProviderAccount] {
         accountsByProvider[provider] ?? []
     }
 
-    func activeAccount(for provider: SubscriptionProvider) -> ProviderAccount? {
+    public func activeAccount(for provider: SubscriptionProvider) -> ProviderAccount? {
         let list = accounts(for: provider)
         guard !list.isEmpty else { return nil }
         if let savedID = preferences.selectedAccountID(for: provider),
@@ -45,16 +59,16 @@ final class UsageService: ObservableObject {
         return list.first
     }
 
-    func snapshot(forAccountID id: String) -> AccountSnapshot? {
+    public func snapshot(forAccountID id: String) -> AccountSnapshot? {
         snapshotsByAccountID[id]
     }
 
-    func activeSnapshot(for provider: SubscriptionProvider) -> AccountSnapshot? {
+    public func activeSnapshot(for provider: SubscriptionProvider) -> AccountSnapshot? {
         guard let account = activeAccount(for: provider) else { return nil }
         return snapshotsByAccountID[account.id]
     }
 
-    func reloadAccounts() {
+    public func reloadAccounts() {
         let discovered = AccountDiscovery.discoverAll(customAccounts: preferences.customAccounts)
         accountsByProvider = discovered
 
@@ -70,7 +84,7 @@ final class UsageService: ObservableObject {
         }
     }
 
-    func refresh(force: Bool = true) {
+    public func refresh(force: Bool = true) {
         if !force, let lastUpdated, Date().timeIntervalSince(lastUpdated) < 30 {
             return
         }
@@ -148,7 +162,7 @@ final class UsageService: ObservableObject {
         }
     }
 
-    nonisolated static func fetchAll(
+    public nonisolated static func fetchAll(
         accounts: [ProviderAccount],
         customAgyPath: String
     ) async -> [String: AccountSnapshot] {
@@ -168,27 +182,31 @@ final class UsageService: ObservableObject {
         }
     }
 
-    private nonisolated static func fetchAccount(
+    nonisolated static func fetchAccount(
         _ account: ProviderAccount,
-        customAgyPath: String
+        customAgyPath: String,
+        sourceExecutor: (@Sendable (AccountSource, ProviderAccount, String) async -> AccountSnapshot)? = nil
     ) async -> AccountSnapshot {
-        var lastSnapshot: AccountSnapshot?
-        for source in account.allSources {
-            let snap: AccountSnapshot
+        let execute = sourceExecutor ?? { source, account, customAgyPath in
             switch source {
             case .claudeDefault:
-                snap = await ClaudeFetcher.fetch(account: account, configDir: nil)
+                return await ClaudeFetcher.fetch(account: account, configDir: nil)
             case .claudeConfigDir(let path):
-                snap = await ClaudeFetcher.fetch(account: account, configDir: path)
+                return await ClaudeFetcher.fetch(account: account, configDir: path)
             case .codexAuthFile(let path, let accountIdHint):
-                snap = await OpenAIFetcher.fetchFromAuthFile(account: account, path: path, accountIdHint: accountIdHint)
+                return await OpenAIFetcher.fetchFromAuthFile(account: account, path: path, accountIdHint: accountIdHint)
             case .openCodexEntry(let filePath, let entryName):
-                snap = await OpenAIFetcher.fetchFromOpenCodex(account: account, filePath: filePath, entryName: entryName)
+                return await OpenAIFetcher.fetchFromOpenCodex(account: account, filePath: filePath, entryName: entryName)
             case .antigravityDefault:
-                snap = await AntigravityFetcher.fetch(account: account, profileOrHomeDir: nil, customAgyPath: customAgyPath)
+                return await AntigravityFetcher.fetch(account: account, profileOrHomeDir: nil, customAgyPath: customAgyPath)
             case .antigravityHomeDir(let path):
-                snap = await AntigravityFetcher.fetch(account: account, profileOrHomeDir: path, customAgyPath: customAgyPath)
+                return await AntigravityFetcher.fetch(account: account, profileOrHomeDir: path, customAgyPath: customAgyPath)
             }
+        }
+
+        var lastSnapshot: AccountSnapshot?
+        for source in account.allSources {
+            let snap = await execute(source, account, customAgyPath)
             if snap.isOperational {
                 return snap
             }
@@ -297,7 +315,7 @@ private enum ProcessRunner {
 
 // MARK: - Anthropic / Claude Fetcher
 
-private enum ClaudeFetcher {
+enum ClaudeFetcher {
     private struct ClaudeUsageAPIResponse: Decodable {
         struct Bucket: Decodable {
             let utilization: Double?
@@ -361,7 +379,11 @@ private enum ClaudeFetcher {
         let accessToken: String?
     }
 
-    static func fetch(account: ProviderAccount, configDir: String?) async -> AccountSnapshot {
+    static func fetch(
+        account: ProviderAccount,
+        configDir: String?,
+        session: URLSession = .shared
+    ) async -> AccountSnapshot {
         let now = Date()
         let configURL: URL = {
             if let configDir {
@@ -373,90 +395,13 @@ private enum ClaudeFetcher {
 
         do {
             let (token, subscriptionType) = try await loadCredentials(configDir: configDir)
-
-            var request = URLRequest(url: URL(string: "https://api.anthropic.com/api/oauth/usage")!)
-            request.httpMethod = "GET"
-            request.timeoutInterval = 12
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-            request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
-            request.setValue("claude-code/2.1.273", forHTTPHeaderField: "User-Agent")
-            request.setValue("application/json", forHTTPHeaderField: "Accept")
-
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse else {
-                throw NSError(domain: "ClaudeFetcher", code: -1, userInfo: [NSLocalizedDescriptionKey: "Invalid HTTP response."])
-            }
-            if http.statusCode == 401 || http.statusCode == 403 {
-                throw NSError(domain: "ClaudeFetcher", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Session expired. Re-run `claude` for this account."])
-            }
-            guard (200..<300).contains(http.statusCode) else {
-                throw NSError(domain: "ClaudeFetcher", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Anthropic API returned HTTP \(http.statusCode)."])
-            }
-
-            let decoded = try JSONDecoder().decode(ClaudeUsageAPIResponse.self, from: data)
-            var windows: [QuotaWindow] = []
-
-            if let fiveHour = decoded.fiveHour, let used = fiveHour.effectiveUsedPercent {
-                windows.append(QuotaWindow(
-                    id: "\(account.id)-5h",
-                    title: "Session Usage",
-                    subtitle: "5-hour rolling window",
-                    badge: nil,
-                    windowKind: .fiveHour,
-                    windowDurationSeconds: 5 * 3600,
-                    remainingFraction: max(0, min(1, (100.0 - used) / 100.0)),
-                    resetDate: ISO8601DateParser.parse(fiveHour.resetsAt),
-                    isSecondaryPool: false
-                ))
-            }
-
-            if let sevenDay = decoded.sevenDay, let used = sevenDay.effectiveUsedPercent {
-                windows.append(QuotaWindow(
-                    id: "\(account.id)-weekly",
-                    title: "All models",
-                    subtitle: nil,
-                    badge: "Weekly",
-                    windowKind: .weekly,
-                    windowDurationSeconds: 7 * 86400,
-                    remainingFraction: max(0, min(1, (100.0 - used) / 100.0)),
-                    resetDate: ISO8601DateParser.parse(sevenDay.resetsAt),
-                    isSecondaryPool: false
-                ))
-            }
-
-            if let scopedLimits = decoded.limits {
-                for item in scopedLimits where item.kind == "weekly_scoped" {
-                    guard let modelName = item.scope?.model?.displayName,
-                          let used = item.percentPrecise ?? item.percent else { continue }
-                    windows.append(QuotaWindow(
-                        id: "\(account.id)-scoped-\(modelName.lowercased())",
-                        title: modelName,
-                        subtitle: nil,
-                        badge: "Weekly",
-                        windowKind: .weekly,
-                        windowDurationSeconds: 7 * 86400,
-                        remainingFraction: max(0, min(1, (100.0 - used) / 100.0)),
-                        resetDate: ISO8601DateParser.parse(item.resetsAt),
-                        isSecondaryPool: true
-                    ))
-                }
-            }
-
-            let planLabel: String? = subscriptionType.map { raw in
-                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else { return "Claude" }
-                return "Claude \(trimmed.prefix(1).uppercased())\(trimmed.dropFirst())"
-            }
-
-            return AccountSnapshot(
-                accountID: account.id,
-                provider: .claude,
-                accountLabel: accountEmail ?? account.label,
-                planLabel: planLabel ?? "Claude",
-                windows: windows,
-                resetCreditsAvailable: nil,
-                fetchedAt: now,
-                errorMessage: windows.isEmpty ? "No usage windows returned." : nil
+            return await fetchWithToken(
+                account: account,
+                token: token,
+                accountEmail: accountEmail,
+                subscriptionType: subscriptionType,
+                session: session,
+                now: now
             )
         } catch {
             return AccountSnapshot(
@@ -470,6 +415,129 @@ private enum ClaudeFetcher {
                 errorMessage: error.localizedDescription
             )
         }
+    }
+
+    static func fetchWithToken(
+        account: ProviderAccount,
+        token: String,
+        accountEmail: String?,
+        subscriptionType: String?,
+        session: URLSession = .shared,
+        now: Date = Date()
+    ) async -> AccountSnapshot {
+        do {
+            var request = URLRequest(url: URL(string: "https://api.anthropic.com/api/oauth/usage")!)
+            request.httpMethod = "GET"
+            request.timeoutInterval = 12
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
+            request.setValue("claude-code/2.1.273", forHTTPHeaderField: "User-Agent")
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                throw NSError(domain: "ClaudeFetcher", code: -1, userInfo: [NSLocalizedDescriptionKey: "Invalid HTTP response."])
+            }
+            if http.statusCode == 401 || http.statusCode == 403 {
+                throw NSError(domain: "ClaudeFetcher", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Session expired. Re-run `claude` for this account."])
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                throw NSError(domain: "ClaudeFetcher", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Anthropic API returned HTTP \(http.statusCode)."])
+            }
+
+            return try parseUsageJSON(
+                data,
+                account: account,
+                accountEmail: accountEmail,
+                subscriptionType: subscriptionType,
+                now: now
+            )
+        } catch {
+            return AccountSnapshot(
+                accountID: account.id,
+                provider: .claude,
+                accountLabel: accountEmail ?? account.label,
+                planLabel: "Claude",
+                windows: [],
+                resetCreditsAvailable: nil,
+                fetchedAt: now,
+                errorMessage: error.localizedDescription
+            )
+        }
+    }
+
+    static func parseUsageJSON(
+        _ data: Data,
+        account: ProviderAccount,
+        accountEmail: String?,
+        subscriptionType: String?,
+        now: Date = Date()
+    ) throws -> AccountSnapshot {
+        let decoded = try JSONDecoder().decode(ClaudeUsageAPIResponse.self, from: data)
+        var windows: [QuotaWindow] = []
+
+        if let fiveHour = decoded.fiveHour, let used = fiveHour.effectiveUsedPercent {
+            windows.append(QuotaWindow(
+                id: "\(account.id)-5h",
+                title: "Session Usage",
+                subtitle: "5-hour rolling window",
+                badge: nil,
+                windowKind: .fiveHour,
+                windowDurationSeconds: 5 * 3600,
+                remainingFraction: max(0, min(1, (100.0 - used) / 100.0)),
+                resetDate: ISO8601DateParser.parse(fiveHour.resetsAt),
+                isSecondaryPool: false
+            ))
+        }
+
+        if let sevenDay = decoded.sevenDay, let used = sevenDay.effectiveUsedPercent {
+            windows.append(QuotaWindow(
+                id: "\(account.id)-weekly",
+                title: "All models",
+                subtitle: nil,
+                badge: "Weekly",
+                windowKind: .weekly,
+                windowDurationSeconds: 7 * 86400,
+                remainingFraction: max(0, min(1, (100.0 - used) / 100.0)),
+                resetDate: ISO8601DateParser.parse(sevenDay.resetsAt),
+                isSecondaryPool: false
+            ))
+        }
+
+        if let scopedLimits = decoded.limits {
+            for item in scopedLimits where item.kind == "weekly_scoped" {
+                guard let modelName = item.scope?.model?.displayName,
+                      let used = item.percentPrecise ?? item.percent else { continue }
+                windows.append(QuotaWindow(
+                    id: "\(account.id)-scoped-\(modelName.lowercased())",
+                    title: modelName,
+                    subtitle: nil,
+                    badge: "Weekly",
+                    windowKind: .weekly,
+                    windowDurationSeconds: 7 * 86400,
+                    remainingFraction: max(0, min(1, (100.0 - used) / 100.0)),
+                    resetDate: ISO8601DateParser.parse(item.resetsAt),
+                    isSecondaryPool: true
+                ))
+            }
+        }
+
+        let planLabel: String? = subscriptionType.map { raw in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return "Claude" }
+            return "Claude \(trimmed.prefix(1).uppercased())\(trimmed.dropFirst())"
+        }
+
+        return AccountSnapshot(
+            accountID: account.id,
+            provider: .claude,
+            accountLabel: accountEmail ?? account.label,
+            planLabel: planLabel ?? "Claude",
+            windows: windows,
+            resetCreditsAvailable: nil,
+            fetchedAt: now,
+            errorMessage: windows.isEmpty ? "No usage windows returned." : nil
+        )
     }
 
     private static func loadCredentials(configDir: String?) async throws -> (String, String?) {
@@ -534,7 +602,7 @@ private enum ClaudeFetcher {
 
 // MARK: - OpenAI / Codex Fetcher
 
-private enum OpenAIFetcher {
+enum OpenAIFetcher {
     private struct CodexAuthFile: Decodable {
         struct Tokens: Decodable {
             let accessToken: String?
@@ -643,8 +711,13 @@ private enum OpenAIFetcher {
         return await fetchWithToken(account: account, token: token, chatgptAccountId: entry.credential?.chatgptAccountId)
     }
 
-    private static func fetchWithToken(account: ProviderAccount, token: String, chatgptAccountId: String?) async -> AccountSnapshot {
-        let now = Date()
+    static func fetchWithToken(
+        account: ProviderAccount,
+        token: String,
+        chatgptAccountId: String?,
+        session: URLSession = .shared,
+        now: Date = Date()
+    ) async -> AccountSnapshot {
         do {
             var request = URLRequest(url: URL(string: "https://chatgpt.com/backend-api/wham/usage")!)
             request.httpMethod = "GET"
@@ -656,7 +729,7 @@ private enum OpenAIFetcher {
             request.setValue("codex-cli", forHTTPHeaderField: "User-Agent")
             request.setValue("application/json", forHTTPHeaderField: "Accept")
 
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 throw NSError(domain: "OpenAIFetcher", code: -1, userInfo: [NSLocalizedDescriptionKey: "Invalid HTTP response."])
             }
@@ -667,76 +740,7 @@ private enum OpenAIFetcher {
                 throw NSError(domain: "OpenAIFetcher", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "OpenAI API returned HTTP \(http.statusCode)."])
             }
 
-            let decoded = try JSONDecoder().decode(WhamUsageResponse.self, from: data)
-            var windows: [QuotaWindow] = []
-
-            let rawWindows = [
-                ("primary", decoded.rateLimit?.primaryWindow),
-                ("secondary", decoded.rateLimit?.secondaryWindow)
-            ]
-
-            for (slot, maybeWin) in rawWindows {
-                guard let win = maybeWin, let used = win.usedPercent else { continue }
-                let duration = win.limitWindowSeconds
-                let kind: QuotaWindowKind
-                let title: String
-                let subtitle: String?
-                let badge: String?
-
-                if let duration, duration <= 21600 {
-                    kind = .fiveHour
-                    title = "Session Usage"
-                    let hours = max(1, Int((duration / 3600).rounded()))
-                    subtitle = "\(hours)-hour rolling window"
-                    badge = nil
-                } else if let duration, duration >= 500000 {
-                    kind = .weekly
-                    title = "All models"
-                    subtitle = nil
-                    badge = "Weekly"
-                } else {
-                    kind = .other
-                    title = "Usage Limit"
-                    subtitle = nil
-                    badge = nil
-                }
-
-                let resetDate: Date?
-                if let resetAt = win.resetAt, resetAt > 0 {
-                    resetDate = Date(timeIntervalSince1970: resetAt)
-                } else if let resetAfter = win.resetAfterSeconds, resetAfter > 0 {
-                    resetDate = now.addingTimeInterval(resetAfter)
-                } else {
-                    resetDate = nil
-                }
-
-                windows.append(QuotaWindow(
-                    id: "\(account.id)-\(slot)-\(kind.rawValue)",
-                    title: title,
-                    subtitle: subtitle,
-                    badge: badge,
-                    windowKind: kind,
-                    windowDurationSeconds: duration,
-                    remainingFraction: max(0, min(1, (100.0 - used) / 100.0)),
-                    resetDate: resetDate,
-                    isSecondaryPool: false
-                ))
-            }
-
-            windows.sort { $0.windowKind.sortOrder < $1.windowKind.sortOrder }
-
-            let credits = decoded.resetCredits?.availableCount
-
-            return AccountSnapshot(
-                accountID: account.id,
-                provider: .openai,
-                accountLabel: decoded.email ?? account.email ?? account.label,
-                planLabel: formatPlanType(decoded.planType),
-                windows: windows,
-                resetCreditsAvailable: (credits ?? 0) > 0 ? credits : nil,
-                fetchedAt: now,
-                errorMessage: windows.isEmpty ? "No usage windows returned." : nil
-            )
+            return try parseUsageJSON(data, account: account, now: now)
         } catch {
             return AccountSnapshot(
                 accountID: account.id,
@@ -751,7 +755,84 @@ private enum OpenAIFetcher {
         }
     }
 
-    private static func formatPlanType(_ raw: String?) -> String {
+    static func parseUsageJSON(
+        _ data: Data,
+        account: ProviderAccount,
+        now: Date = Date()
+    ) throws -> AccountSnapshot {
+        let decoded = try JSONDecoder().decode(WhamUsageResponse.self, from: data)
+        var windows: [QuotaWindow] = []
+
+        let rawWindows = [
+            ("primary", decoded.rateLimit?.primaryWindow),
+            ("secondary", decoded.rateLimit?.secondaryWindow)
+        ]
+
+        for (slot, maybeWin) in rawWindows {
+            guard let win = maybeWin, let used = win.usedPercent else { continue }
+            let duration = win.limitWindowSeconds
+            let kind: QuotaWindowKind
+            let title: String
+            let subtitle: String?
+            let badge: String?
+
+            if let duration, duration <= 21600 {
+                kind = .fiveHour
+                title = "Session Usage"
+                let hours = max(1, Int((duration / 3600).rounded()))
+                subtitle = "\(hours)-hour rolling window"
+                badge = nil
+            } else if let duration, duration >= 500000 {
+                kind = .weekly
+                title = "All models"
+                subtitle = nil
+                badge = "Weekly"
+            } else {
+                kind = .other
+                title = "Usage Limit"
+                subtitle = nil
+                badge = nil
+            }
+
+            let resetDate: Date?
+            if let resetAt = win.resetAt, resetAt > 0 {
+                resetDate = Date(timeIntervalSince1970: resetAt)
+            } else if let resetAfter = win.resetAfterSeconds, resetAfter > 0 {
+                resetDate = now.addingTimeInterval(resetAfter)
+            } else {
+                resetDate = nil
+            }
+
+            windows.append(QuotaWindow(
+                id: "\(account.id)-\(slot)-\(kind.rawValue)",
+                title: title,
+                subtitle: subtitle,
+                badge: badge,
+                windowKind: kind,
+                windowDurationSeconds: duration,
+                remainingFraction: max(0, min(1, (100.0 - used) / 100.0)),
+                resetDate: resetDate,
+                isSecondaryPool: false
+            ))
+        }
+
+        windows.sort { $0.windowKind.sortOrder < $1.windowKind.sortOrder }
+
+        let credits = decoded.resetCredits?.availableCount
+
+        return AccountSnapshot(
+            accountID: account.id,
+            provider: .openai,
+            accountLabel: decoded.email ?? account.email ?? account.label,
+            planLabel: formatPlanType(decoded.planType),
+            windows: windows,
+            resetCreditsAvailable: (credits ?? 0) > 0 ? credits : nil,
+            fetchedAt: now,
+            errorMessage: windows.isEmpty ? "No usage windows returned." : nil
+        )
+    }
+
+    static func formatPlanType(_ raw: String?) -> String {
         guard let raw = raw?.lowercased().trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             return "OpenAI"
         }
@@ -769,7 +850,7 @@ private enum OpenAIFetcher {
 
 // MARK: - Antigravity / Gemini Fetcher
 
-private enum AntigravityFetcher {
+enum AntigravityFetcher {
     private struct AgyUsageResponse: Decodable {
         struct Command: Decodable {
             struct DataPayload: Decodable {
@@ -894,85 +975,7 @@ private enum AntigravityFetcher {
                 throw NSError(domain: "AntigravityFetcher", code: Int(output.exitCode), userInfo: [NSLocalizedDescriptionKey: msg])
             }
 
-            let decoded = try JSONDecoder().decode(AgyUsageResponse.self, from: output.stdout)
-            guard decoded.status.uppercased() == "SUCCESS", let groups = decoded.command?.data?.groups else {
-                throw NSError(domain: "AntigravityFetcher", code: -3, userInfo: [NSLocalizedDescriptionKey: "Antigravity returned status \(decoded.status)."])
-            }
-
-            var primary: [QuotaWindow] = []
-            var secondary: [QuotaWindow] = []
-
-            for (index, group) in groups.enumerated() {
-                let groupName = group.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Antigravity"
-                let isGeminiGroup = groupName.localizedCaseInsensitiveContains("gemini") || index == 0
-                let shortGroupName = groupName.localizedCaseInsensitiveContains("claude") ? "Claude & GPT" : groupName
-
-                let parsedBuckets: [QuotaWindow] = (group.buckets ?? []).compactMap { bucket in
-                    guard let remaining = bucket.remainingFraction, remaining.isFinite else { return nil }
-                    let kind: QuotaWindowKind
-                    switch bucket.window?.lowercased() {
-                    case "5h": kind = .fiveHour
-                    case "weekly": kind = .weekly
-                    default: kind = .other
-                    }
-
-                    let title: String
-                    let subtitle: String?
-                    let badge: String?
-
-                    if isGeminiGroup {
-                        switch kind {
-                        case .fiveHour:
-                            title = "Session Usage"
-                            subtitle = "5-hour rolling window"
-                            badge = nil
-                        case .weekly:
-                            title = "Gemini Models"
-                            subtitle = nil
-                            badge = "Weekly"
-                        case .other:
-                            title = bucket.name ?? groupName
-                            subtitle = nil
-                            badge = nil
-                        }
-                    } else {
-                        title = shortGroupName
-                        subtitle = nil
-                        badge = kind == .fiveHour ? "5-hour" : (kind == .weekly ? "Weekly" : nil)
-                    }
-
-                    return QuotaWindow(
-                        id: "\(account.id)-\(bucket.id)",
-                        title: title,
-                        subtitle: subtitle,
-                        badge: badge,
-                        windowKind: kind,
-                        windowDurationSeconds: kind.defaultDurationSeconds,
-                        remainingFraction: max(0, min(1, remaining)),
-                        resetDate: ISO8601DateParser.parse(bucket.resetTime),
-                        isSecondaryPool: !isGeminiGroup
-                    )
-                }.sorted { $0.windowKind.sortOrder < $1.windowKind.sortOrder }
-
-                if isGeminiGroup {
-                    primary.append(contentsOf: parsedBuckets)
-                } else {
-                    secondary.append(contentsOf: parsedBuckets)
-                }
-            }
-
-            let windows = primary + secondary
-
-            return AccountSnapshot(
-                accountID: account.id,
-                provider: .antigravity,
-                accountLabel: account.email ?? account.label,
-                planLabel: "Google Antigravity",
-                windows: windows,
-                resetCreditsAvailable: nil,
-                fetchedAt: now,
-                errorMessage: windows.isEmpty ? "No quota buckets returned." : nil
-            )
+            return try parseUsageJSON(output.stdout, account: account, now: now)
         } catch {
             return AccountSnapshot(
                 accountID: account.id,
@@ -985,5 +988,91 @@ private enum AntigravityFetcher {
                 errorMessage: error.localizedDescription
             )
         }
+    }
+
+    static func parseUsageJSON(
+        _ data: Data,
+        account: ProviderAccount,
+        now: Date = Date()
+    ) throws -> AccountSnapshot {
+        let decoded = try JSONDecoder().decode(AgyUsageResponse.self, from: data)
+        guard decoded.status.uppercased() == "SUCCESS", let groups = decoded.command?.data?.groups else {
+            throw NSError(domain: "AntigravityFetcher", code: -3, userInfo: [NSLocalizedDescriptionKey: "Antigravity returned status \(decoded.status)."])
+        }
+
+        var primary: [QuotaWindow] = []
+        var secondary: [QuotaWindow] = []
+
+        for (index, group) in groups.enumerated() {
+            let groupName = group.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Antigravity"
+            let isGeminiGroup = groupName.localizedCaseInsensitiveContains("gemini") || index == 0
+            let shortGroupName = groupName.localizedCaseInsensitiveContains("claude") ? "Claude & GPT" : groupName
+
+            let parsedBuckets: [QuotaWindow] = (group.buckets ?? []).compactMap { bucket in
+                guard let remaining = bucket.remainingFraction, remaining.isFinite else { return nil }
+                let kind: QuotaWindowKind
+                switch bucket.window?.lowercased() {
+                case "5h": kind = .fiveHour
+                case "weekly": kind = .weekly
+                default: kind = .other
+                }
+
+                let title: String
+                let subtitle: String?
+                let badge: String?
+
+                if isGeminiGroup {
+                    switch kind {
+                    case .fiveHour:
+                        title = "Session Usage"
+                        subtitle = "5-hour rolling window"
+                        badge = nil
+                    case .weekly:
+                        title = "Gemini Models"
+                        subtitle = nil
+                        badge = "Weekly"
+                    case .other:
+                        title = bucket.name ?? groupName
+                        subtitle = nil
+                        badge = nil
+                    }
+                } else {
+                    title = shortGroupName
+                    subtitle = nil
+                    badge = kind == .fiveHour ? "5-hour" : (kind == .weekly ? "Weekly" : nil)
+                }
+
+                return QuotaWindow(
+                    id: "\(account.id)-\(bucket.id)",
+                    title: title,
+                    subtitle: subtitle,
+                    badge: badge,
+                    windowKind: kind,
+                    windowDurationSeconds: kind.defaultDurationSeconds,
+                    remainingFraction: max(0, min(1, remaining)),
+                    resetDate: ISO8601DateParser.parse(bucket.resetTime),
+                    isSecondaryPool: !isGeminiGroup
+                )
+            }.sorted { $0.windowKind.sortOrder < $1.windowKind.sortOrder }
+
+            if isGeminiGroup {
+                primary.append(contentsOf: parsedBuckets)
+            } else {
+                secondary.append(contentsOf: parsedBuckets)
+            }
+        }
+
+        let windows = primary + secondary
+
+        return AccountSnapshot(
+            accountID: account.id,
+            provider: .antigravity,
+            accountLabel: account.email ?? account.label,
+            planLabel: "Google Antigravity",
+            windows: windows,
+            resetCreditsAvailable: nil,
+            fetchedAt: now,
+            errorMessage: windows.isEmpty ? "No quota buckets returned." : nil
+        )
     }
 }

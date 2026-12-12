@@ -2,11 +2,36 @@
 
 A lightweight native macOS menu bar app (SwiftUI + AppKit) for monitoring subscription quota limits across **Anthropic (Claude)**, **OpenAI (Codex / ChatGPT)**, and **Google Antigravity (Gemini)** — with per-provider multi-account support.
 
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center">
+      <img src="docs/images/popover-claude.png" alt="Claude usage popover (Light Mode)" width="340" /><br />
+      <sub><strong>Claude</strong> — 5-hour session, weekly, and model-scoped limits with pace markers</sub>
+    </td>
+    <td align="center">
+      <img src="docs/images/popover-openai-multiaccount.png" alt="OpenAI multi-account toggle" width="340" /><br />
+      <sub><strong>OpenAI</strong> — per-provider subaccount switcher (Personal / Work) & reset credits</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="docs/images/popover-antigravity-dark.png" alt="Antigravity dark mode popover" width="340" /><br />
+      <sub><strong>Antigravity (Gemini)</strong> — Dark Mode with Gemini + Claude &amp; GPT quota pools</sub>
+    </td>
+    <td align="center">
+      <img src="docs/images/popover-settings.png" alt="Settings and Accounts pane" width="340" /><br />
+      <sub><strong>Settings &amp; Accounts</strong> — manage subaccounts, menu bar layout, and Launch at Login</sub>
+    </td>
+  </tr>
+</table>
+
 ## Features
 
-- **Three provider categories** — **Claude**, **OpenAI**, and **Antigravity (Gemini)** — displayed either as separate menu bar icons (`88% •`) or a single compact merged icon.
+- **Three provider categories** — **Claude**, **OpenAI**, and **Antigravity (Gemini)** — displayed either as separate menu bar icons (`86% •`) or a single compact merged icon.
 - **Per-provider multi-account switching** — automatically discovers local accounts (including multiple OpenAI workspaces) and lets you toggle the active subaccount per provider from the popover, header menu, or right-click menu bar menu. Switching updates the menu bar percentage, status dot, tooltip, and quota cards immediately.
-- **Pace-aware progress bars** — shows remaining quota percentages, local reset times (`Resets Today 22:49`, `Resets Dec 15, 11:59`), countdowns, and a vertical time-window pace marker showing expected remaining quota at steady usage.
+- **Pace-aware progress bars** — shows remaining quota percentages, local reset times (`Resets Today 18:42`, `Resets Dec 16, 05:54`), countdowns, and a vertical time-window pace marker showing expected remaining quota at steady usage.
 - **Extra pools & reset credits** — displays model-scoped Claude windows (e.g. Fable), Antigravity’s secondary Claude & GPT pool, and OpenAI limit reset credits when available.
 - **Native macOS UX** — `LSUIElement` menu bar app (no Dock icon), adapts to Light and Dark Mode, refreshes on wake from sleep, and supports optional **Launch at login** via a user LaunchAgent.
 
@@ -28,12 +53,26 @@ open "/Applications/AI Usage.app"
 
 `scripts/build-app.sh` compiles the release binary with SwiftPM, generates `AppIcon.icns`, packages `dist/AI Usage.app`, ad-hoc signs the bundle, and installs it to `/Applications/AI Usage.app`.
 
-### CLI Diagnostics
+## Testing & Diagnostics
 
-Verify live fetching, account discovery, and pace calculations across all detected accounts without opening the GUI:
+Run the offline unit test suite (`XCTest`, zero network or real credential access):
 
 ```bash
+swift test
+```
+
+Verify live fetching, account discovery, and pace calculations across your signed-in local accounts:
+
+```bash
+swift run AIUsage --check
+# or against the installed app bundle:
 "/Applications/AI Usage.app/Contents/MacOS/AIUsage" --check
+```
+
+Regenerate the documentation screenshots (rendered with sanitized demo data):
+
+```bash
+swift run AIUsage --render-screenshots docs/images
 ```
 
 ## Supported Providers & Account Discovery
@@ -60,20 +99,35 @@ Removing a custom account only deletes directories under `~/Library/Application 
 ```text
 .
 ├── Package.swift
+├── CONTRIBUTING.md
 ├── Resources/
 │   └── Info.plist
-├── Sources/AIUsage/
-│   ├── AccountDiscovery.swift   # Multi-account discovery, dedupe, Terminal sign-in launcher
-│   ├── AppMain.swift            # NSApplication entry point, NSStatusItems, NSPopover, --check CLI
-│   ├── Models.swift             # Provider/account/window models, pace math, reset formatting
-│   ├── PopoverView.swift        # SwiftUI popover UI, cards, subaccount toggle, inline Settings
-│   ├── Preferences.swift        # UserDefaults settings + LaunchAgent manager
-│   ├── StatusBarRenderer.swift  # Menu bar icon + tabular percentage + colored status dot
-│   └── UsageService.swift       # Parallel async fetchers for Claude, OpenAI, and Antigravity
+├── Sources/
+│   ├── AIUsage/
+│   │   └── AppMain.swift              # AppKit @main entry point, NSStatusItems, NSPopover, CLI flags
+│   └── AIUsageCore/
+│       ├── AccountDiscovery.swift     # Multi-account discovery, dedupe, Terminal sign-in launcher
+│       ├── DocScreenshotRenderer.swift# Offscreen 2x Retina screenshot renderer with demo fixtures
+│       ├── Models.swift               # Provider/account/window models, pace math, reset formatting
+│       ├── PopoverView.swift          # SwiftUI popover UI, cards, subaccount toggle, inline Settings
+│       ├── Preferences.swift          # UserDefaults settings + LaunchAgent manager
+│       ├── StatusBarRenderer.swift    # Menu bar icon + tabular percentage + colored status dot
+│       └── UsageService.swift         # Parallel async fetchers & JSON parsers for all 3 providers
+├── Tests/AIUsageTests/
+│   ├── AccountDiscoveryTests.swift    # Temp-dir discovery, dedupe, and freshness ranking tests
+│   ├── FetcherBehaviorTests.swift     # Source fallback and HTTP error mapping tests
+│   ├── ProviderParsersTests.swift     # Claude, OpenAI, and Antigravity JSON parser tests
+│   └── QuotaModelsTests.swift         # Pace math, reset formatting, health, and metric selection tests
 ├── docs/
-│   └── architecture.md          # Design notes, concurrency model, and maintenance guide
+│   ├── architecture.md                # Architecture & design notes
+│   ├── development.md                 # Developer usage, resetting state, and troubleshooting
+│   └── images/                        # Documentation screenshots
 └── scripts/
-    └── build-app.sh             # Release build, icon generation, ad-hoc signing, /Applications install
+    └── build-app.sh                   # Release build, icon generation, ad-hoc signing, /Applications install
 ```
 
-See [docs/architecture.md](docs/architecture.md) for implementation details and extension notes.
+## Documentation
+
+- [CONTRIBUTING.md](CONTRIBUTING.md) — contributing workflow, testing guidelines, and PR checklist
+- [docs/development.md](docs/development.md) — developer usage guide, state management, and provider troubleshooting
+- [docs/architecture.md](docs/architecture.md) — internal architecture, concurrency model, and extending providers

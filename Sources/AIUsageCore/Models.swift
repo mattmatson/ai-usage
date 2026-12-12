@@ -2,14 +2,14 @@ import Foundation
 import SwiftUI
 import AppKit
 
-enum SubscriptionProvider: String, CaseIterable, Identifiable, Codable, Sendable {
+public enum SubscriptionProvider: String, CaseIterable, Identifiable, Codable, Sendable {
     case claude
     case openai
     case antigravity
 
-    var id: String { rawValue }
+    public var id: String { rawValue }
 
-    var displayName: String {
+    public var displayName: String {
         switch self {
         case .claude: return "Claude"
         case .openai: return "OpenAI"
@@ -17,7 +17,7 @@ enum SubscriptionProvider: String, CaseIterable, Identifiable, Codable, Sendable
         }
     }
 
-    var shortTabLabel: String {
+    public var shortTabLabel: String {
         switch self {
         case .claude: return "Claude"
         case .openai: return "OpenAI"
@@ -25,7 +25,7 @@ enum SubscriptionProvider: String, CaseIterable, Identifiable, Codable, Sendable
         }
     }
 
-    var symbolName: String {
+    public var symbolName: String {
         switch self {
         case .claude: return "sun.max.fill"
         case .openai: return "circle.hexagongrid.fill"
@@ -34,7 +34,7 @@ enum SubscriptionProvider: String, CaseIterable, Identifiable, Codable, Sendable
     }
 }
 
-enum AccountSource: Codable, Hashable, Sendable {
+public enum AccountSource: Codable, Hashable, Sendable {
     case claudeDefault
     case claudeConfigDir(path: String)
     case codexAuthFile(path: String, accountIdHint: String?)
@@ -42,7 +42,7 @@ enum AccountSource: Codable, Hashable, Sendable {
     case antigravityDefault
     case antigravityHomeDir(path: String)
 
-    var provider: SubscriptionProvider {
+    public var provider: SubscriptionProvider {
         switch self {
         case .claudeDefault, .claudeConfigDir:
             return .claude
@@ -53,7 +53,7 @@ enum AccountSource: Codable, Hashable, Sendable {
         }
     }
 
-    var shortOriginDescription: String {
+    public var shortOriginDescription: String {
         switch self {
         case .claudeDefault:
             return "Default Claude Code login"
@@ -82,31 +82,65 @@ enum AccountSource: Codable, Hashable, Sendable {
     }
 }
 
-struct CustomAccountRecord: Identifiable, Codable, Hashable, Sendable {
-    let id: String
-    let provider: SubscriptionProvider
-    var label: String
-    let source: AccountSource
+public struct CustomAccountRecord: Identifiable, Codable, Hashable, Sendable {
+    public let id: String
+    public let provider: SubscriptionProvider
+    public var label: String
+    public let source: AccountSource
     /// True when the profile directory was created inside ~/Library/Application Support/AIUsage/profiles.
-    let isAppManagedProfile: Bool
+    public let isAppManagedProfile: Bool
+
+    public init(
+        id: String,
+        provider: SubscriptionProvider,
+        label: String,
+        source: AccountSource,
+        isAppManagedProfile: Bool
+    ) {
+        self.id = id
+        self.provider = provider
+        self.label = label
+        self.source = source
+        self.isAppManagedProfile = isAppManagedProfile
+    }
 }
 
-struct ProviderAccount: Identifiable, Hashable, Sendable {
-    let id: String
-    let provider: SubscriptionProvider
-    let label: String
-    let email: String?
-    let workspaceLabel: String?
-    let primarySource: AccountSource
-    let fallbackSources: [AccountSource]
-    let isCustom: Bool
+public struct ProviderAccount: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let provider: SubscriptionProvider
+    public let label: String
+    public let email: String?
+    public let workspaceLabel: String?
+    public let primarySource: AccountSource
+    public let fallbackSources: [AccountSource]
+    public let isCustom: Bool
 
-    var allSources: [AccountSource] {
+    public init(
+        id: String,
+        provider: SubscriptionProvider,
+        label: String,
+        email: String?,
+        workspaceLabel: String?,
+        primarySource: AccountSource,
+        fallbackSources: [AccountSource],
+        isCustom: Bool
+    ) {
+        self.id = id
+        self.provider = provider
+        self.label = label
+        self.email = email
+        self.workspaceLabel = workspaceLabel
+        self.primarySource = primarySource
+        self.fallbackSources = fallbackSources
+        self.isCustom = isCustom
+    }
+
+    public var allSources: [AccountSource] {
         [primarySource] + fallbackSources
     }
 
     /// Concise label shown inside the segmented subaccount toggle.
-    var chipLabel: String {
+    public var chipLabel: String {
         if let workspaceLabel, !workspaceLabel.isEmpty {
             return workspaceLabel
         }
@@ -120,7 +154,7 @@ struct ProviderAccount: Identifiable, Hashable, Sendable {
     }
 
     /// Secondary descriptive identifier (prefers full email when distinct from chipLabel).
-    var detailLabel: String? {
+    public var detailLabel: String? {
         if let email, !email.isEmpty, email.caseInsensitiveCompare(chipLabel) != .orderedSame {
             return email
         }
@@ -131,12 +165,12 @@ struct ProviderAccount: Identifiable, Hashable, Sendable {
     }
 }
 
-enum QuotaWindowKind: String, Sendable, Equatable {
+public enum QuotaWindowKind: String, Sendable, Equatable {
     case fiveHour
     case weekly
     case other
 
-    var defaultDurationSeconds: TimeInterval? {
+    public var defaultDurationSeconds: TimeInterval? {
         switch self {
         case .fiveHour: return 5 * 3600
         case .weekly: return 7 * 86400
@@ -144,7 +178,7 @@ enum QuotaWindowKind: String, Sendable, Equatable {
         }
     }
 
-    var sortOrder: Int {
+    public var sortOrder: Int {
         switch self {
         case .fiveHour: return 0
         case .weekly: return 1
@@ -153,13 +187,13 @@ enum QuotaWindowKind: String, Sendable, Equatable {
     }
 }
 
-enum QuotaHealthLevel: Sendable, Equatable {
+public enum QuotaHealthLevel: Sendable, Equatable {
     case healthy
     case warning
     case critical
     case unknown
 
-    var swiftUIColor: Color {
+    public var swiftUIColor: Color {
         switch self {
         case .healthy:
             return Color(red: 0.20, green: 0.52, blue: 0.25)
@@ -172,7 +206,7 @@ enum QuotaHealthLevel: Sendable, Equatable {
         }
     }
 
-    var paceMarkerColor: Color {
+    public var paceMarkerColor: Color {
         switch self {
         case .healthy:
             return Color(red: 0.24, green: 0.78, blue: 0.35)
@@ -185,7 +219,7 @@ enum QuotaHealthLevel: Sendable, Equatable {
         }
     }
 
-    var nsDotColor: NSColor {
+    public var nsDotColor: NSColor {
         switch self {
         case .healthy:
             return NSColor(calibratedRed: 0.20, green: 0.78, blue: 0.35, alpha: 1.0)
@@ -199,28 +233,50 @@ enum QuotaHealthLevel: Sendable, Equatable {
     }
 }
 
-struct QuotaWindow: Identifiable, Sendable, Equatable {
-    let id: String
-    let title: String
-    let subtitle: String?
-    let badge: String?
-    let windowKind: QuotaWindowKind
-    let windowDurationSeconds: TimeInterval?
+public struct QuotaWindow: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let title: String
+    public let subtitle: String?
+    public let badge: String?
+    public let windowKind: QuotaWindowKind
+    public let windowDurationSeconds: TimeInterval?
     /// Remaining quota fraction in 0...1 (1.0 = 100% remaining).
-    let remainingFraction: Double
-    let resetDate: Date?
+    public let remainingFraction: Double
+    public let resetDate: Date?
     /// True if this is a secondary/extra model-scoped or alternate pool bucket (e.g. Claude Fable, Antigravity 3P).
-    let isSecondaryPool: Bool
+    public let isSecondaryPool: Bool
 
-    var clampedFraction: Double {
+    public init(
+        id: String,
+        title: String,
+        subtitle: String?,
+        badge: String?,
+        windowKind: QuotaWindowKind,
+        windowDurationSeconds: TimeInterval?,
+        remainingFraction: Double,
+        resetDate: Date?,
+        isSecondaryPool: Bool
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.badge = badge
+        self.windowKind = windowKind
+        self.windowDurationSeconds = windowDurationSeconds
+        self.remainingFraction = remainingFraction
+        self.resetDate = resetDate
+        self.isSecondaryPool = isSecondaryPool
+    }
+
+    public var clampedFraction: Double {
         min(max(remainingFraction, 0), 1)
     }
 
-    var remainingPercent: Int {
+    public var remainingPercent: Int {
         Int((clampedFraction * 100).rounded())
     }
 
-    var healthLevel: QuotaHealthLevel {
+    public var healthLevel: QuotaHealthLevel {
         if remainingPercent <= 15 {
             return .critical
         } else if remainingPercent <= 40 {
@@ -231,7 +287,7 @@ struct QuotaWindow: Identifiable, Sendable, Equatable {
     }
 
     /// Fraction of the time window still remaining (0...1 from left edge), matching the pace tick mark.
-    func expectedRemainingFraction(at now: Date = Date()) -> Double? {
+    public func expectedRemainingFraction(at now: Date = Date()) -> Double? {
         guard let resetDate else { return nil }
         let duration = windowDurationSeconds ?? windowKind.defaultDurationSeconds
         guard let duration, duration > 0 else { return nil }
@@ -242,7 +298,7 @@ struct QuotaWindow: Identifiable, Sendable, Equatable {
         return remaining / duration
     }
 
-    func formattedResetText(at now: Date = Date()) -> String {
+    public func formattedResetText(at now: Date = Date(), calendar: Calendar = .current, timeZone: TimeZone = .current) -> String {
         guard let resetDate else {
             return remainingPercent >= 100 ? "Full quota available" : "Reset time unavailable"
         }
@@ -250,26 +306,29 @@ struct QuotaWindow: Identifiable, Sendable, Equatable {
             return "Resets soon"
         }
 
-        let calendar = Calendar.current
+        var cal = calendar
+        cal.timeZone = timeZone
         let timeFormatter = DateFormatter()
-        timeFormatter.locale = Locale.current
+        timeFormatter.locale = Locale(identifier: "en_US_POSIX")
+        timeFormatter.timeZone = timeZone
         timeFormatter.dateFormat = "HH:mm"
 
-        if calendar.isDate(resetDate, inSameDayAs: now) {
+        if cal.isDate(resetDate, inSameDayAs: now) {
             return "Resets Today \(timeFormatter.string(from: resetDate))"
         }
-        if let tomorrow = calendar.date(byAdding: .day, value: 1, to: now),
-           calendar.isDate(resetDate, inSameDayAs: tomorrow) {
+        if let tomorrow = cal.date(byAdding: .day, value: 1, to: now),
+           cal.isDate(resetDate, inSameDayAs: tomorrow) {
             return "Resets Tomorrow \(timeFormatter.string(from: resetDate))"
         }
 
         let dateFormatter = DateFormatter()
-        dateFormatter.locale = Locale.current
+        dateFormatter.locale = Locale(identifier: "en_US_POSIX")
+        dateFormatter.timeZone = timeZone
         dateFormatter.dateFormat = "MMM d, HH:mm"
         return "Resets \(dateFormatter.string(from: resetDate))"
     }
 
-    func formattedCountdown(at now: Date = Date()) -> String? {
+    public func formattedCountdown(at now: Date = Date()) -> String? {
         guard let resetDate else { return nil }
         let seconds = Int(resetDate.timeIntervalSince(now))
         guard seconds > 0 else { return nil }
@@ -288,29 +347,49 @@ struct QuotaWindow: Identifiable, Sendable, Equatable {
     }
 }
 
-struct AccountSnapshot: Sendable, Equatable {
-    let accountID: String
-    let provider: SubscriptionProvider
-    let accountLabel: String?
-    let planLabel: String?
-    let windows: [QuotaWindow]
-    let resetCreditsAvailable: Int?
-    let fetchedAt: Date
-    let errorMessage: String?
+public struct AccountSnapshot: Sendable, Equatable {
+    public let accountID: String
+    public let provider: SubscriptionProvider
+    public let accountLabel: String?
+    public let planLabel: String?
+    public let windows: [QuotaWindow]
+    public let resetCreditsAvailable: Int?
+    public let fetchedAt: Date
+    public let errorMessage: String?
 
-    var isOperational: Bool {
+    public init(
+        accountID: String,
+        provider: SubscriptionProvider,
+        accountLabel: String?,
+        planLabel: String?,
+        windows: [QuotaWindow],
+        resetCreditsAvailable: Int?,
+        fetchedAt: Date,
+        errorMessage: String?
+    ) {
+        self.accountID = accountID
+        self.provider = provider
+        self.accountLabel = accountLabel
+        self.planLabel = planLabel
+        self.windows = windows
+        self.resetCreditsAvailable = resetCreditsAvailable
+        self.fetchedAt = fetchedAt
+        self.errorMessage = errorMessage
+    }
+
+    public var isOperational: Bool {
         errorMessage == nil && !windows.isEmpty
     }
 
-    var primaryWindows: [QuotaWindow] {
+    public var primaryWindows: [QuotaWindow] {
         windows.filter { !$0.isSecondaryPool }
     }
 
-    var secondaryWindows: [QuotaWindow] {
+    public var secondaryWindows: [QuotaWindow] {
         windows.filter { $0.isSecondaryPool }
     }
 
-    func menuBarWindow(for mode: MenuBarMetricMode) -> QuotaWindow? {
+    public func menuBarWindow(for mode: MenuBarMetricMode) -> QuotaWindow? {
         let candidates = primaryWindows.isEmpty ? windows : primaryWindows
         guard !candidates.isEmpty else { return nil }
 
@@ -329,7 +408,7 @@ struct AccountSnapshot: Sendable, Equatable {
     }
 }
 
-enum ISO8601DateParser {
+public enum ISO8601DateParser {
     private static let withFractional: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -342,7 +421,7 @@ enum ISO8601DateParser {
         return f
     }()
 
-    static func parse(_ string: String?) -> Date? {
+    public static func parse(_ string: String?) -> Date? {
         guard let raw = string?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             return nil
         }

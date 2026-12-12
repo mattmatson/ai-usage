@@ -2,10 +2,29 @@ import AppKit
 import SwiftUI
 import Combine
 import UniformTypeIdentifiers
+import AIUsageCore
 
 @main
 final class AIUsageApp {
     static func main() {
+        if let idx = CommandLine.arguments.firstIndex(of: "--render-screenshots") {
+            let outputPath = (idx + 1 < CommandLine.arguments.count)
+                ? CommandLine.arguments[idx + 1]
+                : "docs/images"
+            let app = NSApplication.shared
+            app.setActivationPolicy(.prohibited)
+            do {
+                try MainActor.assumeIsolated {
+                    try DocScreenshotRenderer.renderAll(to: URL(fileURLWithPath: outputPath, isDirectory: true))
+                }
+                print("Rendered screenshots to \(outputPath)")
+            } catch {
+                fputs("Screenshot render failed: \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
+            return
+        }
+
         if CommandLine.arguments.contains("--check") {
             let sem = DispatchSemaphore(value: 0)
             Task.detached {

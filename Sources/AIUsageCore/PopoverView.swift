@@ -2,15 +2,32 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
-struct PopoverView: View {
+public struct PopoverView: View {
     @ObservedObject var usageService: UsageService
     @ObservedObject var preferences: Preferences
     let onLinkExistingAccount: (SubscriptionProvider) -> Void
     let onQuit: () -> Void
+    let fixedNow: Date?
 
-    @State private var showingSettings: Bool = false
+    @State private var showingSettings: Bool
 
-    var body: some View {
+    public init(
+        usageService: UsageService,
+        preferences: Preferences,
+        initialShowingSettings: Bool = false,
+        fixedNow: Date? = nil,
+        onLinkExistingAccount: @escaping (SubscriptionProvider) -> Void,
+        onQuit: @escaping () -> Void
+    ) {
+        self.usageService = usageService
+        self.preferences = preferences
+        self._showingSettings = State(initialValue: initialShowingSettings)
+        self.fixedNow = fixedNow
+        self.onLinkExistingAccount = onLinkExistingAccount
+        self.onQuit = onQuit
+    }
+
+    public var body: some View {
         VStack(spacing: 0) {
             if showingSettings {
                 SettingsPaneView(
@@ -24,6 +41,7 @@ struct PopoverView: View {
                 MainUsagePaneView(
                     usageService: usageService,
                     preferences: preferences,
+                    fixedNow: fixedNow,
                     onOpenSettings: { showingSettings = true }
                 )
             }
@@ -38,10 +56,15 @@ struct PopoverView: View {
 private struct MainUsagePaneView: View {
     @ObservedObject var usageService: UsageService
     @ObservedObject var preferences: Preferences
+    let fixedNow: Date?
     let onOpenSettings: () -> Void
 
     @State private var now: Date = Date()
     private let clockTimer = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
+
+    private var effectiveNow: Date {
+        fixedNow ?? now
+    }
 
     private var activeProvider: SubscriptionProvider? {
         preferences.selectedPopoverView.provider
@@ -152,7 +175,8 @@ private struct MainUsagePaneView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    .menuStyle(.borderlessButton)
+                    .menuStyle(.button)
+                    .buttonStyle(.plain)
                     .menuIndicator(.hidden)
                     .fixedSize()
 
@@ -217,7 +241,7 @@ private struct MainUsagePaneView: View {
                                 usageService: usageService,
                                 metricMode: preferences.menuBarMetric,
                                 showProviderHeader: true,
-                                now: now,
+                                now: effectiveNow,
                                 onSelectAccount: { id in
                                     preferences.selectAccount(id, for: provider)
                                 }
@@ -234,7 +258,7 @@ private struct MainUsagePaneView: View {
                     usageService: usageService,
                     metricMode: preferences.menuBarMetric,
                     showProviderHeader: false,
-                    now: now,
+                    now: effectiveNow,
                     onSelectAccount: { id in
                         preferences.selectAccount(id, for: provider)
                     }
@@ -454,7 +478,8 @@ private struct ProviderSectionView: View {
                                 Capsule().fill(Color.primary.opacity(0.07))
                             )
                         }
-                        .menuStyle(.borderlessButton)
+                        .menuStyle(.button)
+                        .buttonStyle(.plain)
                         .menuIndicator(.hidden)
                         .fixedSize()
                     }
@@ -756,20 +781,23 @@ private struct SettingsPaneView: View {
                             .foregroundStyle(.secondary)
                             .textCase(.uppercase)
 
-                        Toggle("Anthropic (Claude)", isOn: $preferences.claudeEnabled)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                            .disabled(preferences.claudeEnabled && !preferences.openaiEnabled && !preferences.antigravityEnabled)
+                        settingsToggleRow(
+                            "Anthropic (Claude)",
+                            isOn: $preferences.claudeEnabled,
+                            disabled: preferences.claudeEnabled && !preferences.openaiEnabled && !preferences.antigravityEnabled
+                        )
 
-                        Toggle("OpenAI (Codex)", isOn: $preferences.openaiEnabled)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                            .disabled(preferences.openaiEnabled && !preferences.claudeEnabled && !preferences.antigravityEnabled)
+                        settingsToggleRow(
+                            "OpenAI (Codex)",
+                            isOn: $preferences.openaiEnabled,
+                            disabled: preferences.openaiEnabled && !preferences.claudeEnabled && !preferences.antigravityEnabled
+                        )
 
-                        Toggle("Antigravity (Gemini)", isOn: $preferences.antigravityEnabled)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                            .disabled(preferences.antigravityEnabled && !preferences.claudeEnabled && !preferences.openaiEnabled)
+                        settingsToggleRow(
+                            "Antigravity (Gemini)",
+                            isOn: $preferences.antigravityEnabled,
+                            disabled: preferences.antigravityEnabled && !preferences.claudeEnabled && !preferences.openaiEnabled
+                        )
                     }
 
                     Divider().opacity(0.35)
@@ -797,9 +825,7 @@ private struct SettingsPaneView: View {
                         .pickerStyle(.menu)
                         .font(.system(size: 12))
 
-                        Toggle("Show provider icon", isOn: $preferences.showProviderGlyph)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
+                        settingsToggleRow("Show provider icon", isOn: $preferences.showProviderGlyph, disabled: false)
                     }
 
                     Divider().opacity(0.35)
@@ -820,9 +846,7 @@ private struct SettingsPaneView: View {
                         .pickerStyle(.menu)
                         .font(.system(size: 12))
 
-                        Toggle("Launch at login", isOn: $preferences.launchAtLogin)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
+                        settingsToggleRow("Launch at login", isOn: $preferences.launchAtLogin, disabled: false)
 
                         VStack(alignment: .leading, spacing: 3) {
                             Text("Antigravity CLI path (optional)")
@@ -852,6 +876,20 @@ private struct SettingsPaneView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 13)
+    }
+
+    private func settingsToggleRow(_ title: String, isOn: Binding<Bool>, disabled: Bool) -> some View {
+        HStack {
+            Text(title)
+                .font(.system(size: 12))
+                .foregroundStyle(.primary)
+            Spacer()
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .disabled(disabled)
+        }
     }
 
     private func providerAccountsBlock(_ provider: SubscriptionProvider) -> some View {
@@ -892,7 +930,8 @@ private struct SettingsPaneView: View {
                     }
                     .foregroundStyle(Color.accentColor)
                 }
-                .menuStyle(.borderlessButton)
+                .menuStyle(.button)
+                .buttonStyle(.plain)
                 .menuIndicator(.hidden)
                 .fixedSize()
             }
