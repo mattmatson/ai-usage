@@ -817,6 +817,53 @@ private struct SettingsPaneView: View {
                         .pickerStyle(.menu)
                         .font(.system(size: 12))
 
+                        if preferences.menuBarLayout == .separate {
+                            let visibleCount = preferences.menuBarProviders.count
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("Show in menu bar")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+
+                                if preferences.claudeEnabled {
+                                    settingsToggleRow(
+                                        "Claude",
+                                        isOn: $preferences.claudeInMenuBar,
+                                        disabled: preferences.claudeInMenuBar && visibleCount <= 1
+                                    )
+                                }
+                                if preferences.openaiEnabled {
+                                    settingsToggleRow(
+                                        "OpenAI",
+                                        isOn: $preferences.openaiInMenuBar,
+                                        disabled: preferences.openaiInMenuBar && visibleCount <= 1
+                                    )
+                                }
+                                if preferences.antigravityEnabled {
+                                    settingsToggleRow(
+                                        "Antigravity (Gemini)",
+                                        isOn: $preferences.antigravityInMenuBar,
+                                        disabled: preferences.antigravityInMenuBar && visibleCount <= 1
+                                    )
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        } else {
+                            Picker("Display", selection: $preferences.mergedMenuBarSource) {
+                                Text(MergedMenuBarSource.lowest.label).tag(MergedMenuBarSource.lowest)
+                                if preferences.claudeEnabled {
+                                    Text(MergedMenuBarSource.claude.label).tag(MergedMenuBarSource.claude)
+                                }
+                                if preferences.openaiEnabled {
+                                    Text(MergedMenuBarSource.openai.label).tag(MergedMenuBarSource.openai)
+                                }
+                                if preferences.antigravityEnabled {
+                                    Text(MergedMenuBarSource.antigravity.label).tag(MergedMenuBarSource.antigravity)
+                                }
+                            }
+                            .pickerStyle(.menu)
+                            .font(.system(size: 12))
+                        }
+
                         Picker("Metric", selection: $preferences.menuBarMetric) {
                             ForEach(MenuBarMetricMode.allCases) { mode in
                                 Text(mode.label).tag(mode)

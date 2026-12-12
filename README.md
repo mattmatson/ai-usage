@@ -29,7 +29,7 @@ A lightweight native macOS menu bar app (SwiftUI + AppKit) for monitoring subscr
 
 ## Features
 
-- **Three provider categories** — **Claude**, **OpenAI**, and **Antigravity (Gemini)** — displayed either as separate menu bar icons (`86% •`) or a single compact merged icon.
+- **Configurable menu bar icons** — choose which enabled providers appear in the macOS menu bar (e.g. pin **only Antigravity / Gemini** in the menu bar while keeping Claude and OpenAI accessible inside the popover), or use a **Single compact icon** pinned to a specific provider or lowest remaining quota.
 - **Per-provider multi-account switching** — automatically discovers local accounts (including multiple OpenAI workspaces) and lets you toggle the active subaccount per provider from the popover, header menu, or right-click menu bar menu. Switching updates the menu bar percentage, status dot, tooltip, and quota cards immediately.
 - **Pace-aware progress bars** — shows remaining quota percentages, local reset times (`Resets Today 18:42`, `Resets Dec 16, 05:54`), countdowns, and a vertical time-window pace marker showing expected remaining quota at steady usage.
 - **Extra pools & reset credits** — displays model-scoped Claude windows (e.g. Fable), Antigravity’s secondary Claude & GPT pool, and OpenAI limit reset credits when available.
@@ -116,6 +116,7 @@ Removing a custom account only deletes directories under `~/Library/Application 
 ├── Tests/AIUsageTests/
 │   ├── AccountDiscoveryTests.swift    # Temp-dir discovery, dedupe, and freshness ranking tests
 │   ├── FetcherBehaviorTests.swift     # Source fallback and HTTP error mapping tests
+│   ├── PreferencesTests.swift         # Menu bar visibility filtering & preference persistence tests
 │   ├── ProviderParsersTests.swift     # Claude, OpenAI, and Antigravity JSON parser tests
 │   └── QuotaModelsTests.swift         # Pace math, reset formatting, health, and metric selection tests
 ├── docs/

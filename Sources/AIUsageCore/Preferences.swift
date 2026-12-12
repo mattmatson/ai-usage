@@ -66,12 +66,41 @@ public enum PopoverSelection: String, CaseIterable, Identifiable {
     }
 }
 
+public enum MergedMenuBarSource: String, CaseIterable, Identifiable {
+    case lowest = "lowest"
+    case claude = "claude"
+    case openai = "openai"
+    case antigravity = "antigravity"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .lowest: return "Lowest across enabled"
+        case .claude: return "Claude"
+        case .openai: return "OpenAI"
+        case .antigravity: return "Antigravity (Gemini)"
+        }
+    }
+
+    public var provider: SubscriptionProvider? {
+        switch self {
+        case .lowest: return nil
+        case .claude: return .claude
+        case .openai: return .openai
+        case .antigravity: return .antigravity
+        }
+    }
+}
+
 @MainActor
 public final class Preferences: ObservableObject {
     public static let shared = Preferences()
 
     private enum Keys {
         static let enabledProviders = "enabledProviders"
+        static let menuBarProviders = "menuBarProviders"
+        static let mergedMenuBarSource = "mergedMenuBarSource"
         static let menuBarMetric = "menuBarMetric"
         static let menuBarLayout = "menuBarLayout"
         static let showProviderGlyph = "showProviderGlyph"
@@ -94,6 +123,20 @@ public final class Preferences: ObservableObject {
     }
     @Published public var antigravityEnabled: Bool {
         didSet { saveEnabledProviders() }
+    }
+
+    @Published public var claudeInMenuBar: Bool {
+        didSet { saveMenuBarProviders() }
+    }
+    @Published public var openaiInMenuBar: Bool {
+        didSet { saveMenuBarProviders() }
+    }
+    @Published public var antigravityInMenuBar: Bool {
+        didSet { saveMenuBarProviders() }
+    }
+
+    @Published public var mergedMenuBarSource: MergedMenuBarSource {
+        didSet { defaults.set(mergedMenuBarSource.rawValue, forKey: Keys.mergedMenuBarSource) }
     }
 
     @Published public var menuBarMetric: MenuBarMetricMode {
@@ -156,6 +199,24 @@ public final class Preferences: ObservableObject {
         case .openai: return openaiEnabled
         case .antigravity: return antigravityEnabled
         }
+    }
+
+    public func isShownInMenuBar(_ provider: SubscriptionProvider) -> Bool {
+        switch provider {
+        case .claude: return claudeInMenuBar
+        case .openai: return openaiInMenuBar
+        case .antigravity: return antigravityInMenuBar
+        }
+    }
+
+    /// Enabled providers currently pinned in the macOS menu bar (always at least one so the app stays reachable).
+    public var menuBarProviders: [SubscriptionProvider] {
+        let enabled = enabledProviders
+        let pinned = enabled.filter { isShownInMenuBar($0) }
+        if !pinned.isEmpty {
+            return pinned
+        }
+        return enabled.first.map { [$0] } ?? [.antigravity]
     }
 
     public func selectedAccountID(for provider: SubscriptionProvider) -> String? {
@@ -225,6 +286,24 @@ public final class Preferences: ObservableObject {
             self.antigravityEnabled = true
         }
 
+        if let savedMenuBar = defaults.stringArray(forKey: Keys.menuBarProviders) {
+            let set = Set(savedMenuBar)
+            self.claudeInMenuBar = set.contains(SubscriptionProvider.claude.rawValue)
+            self.openaiInMenuBar = set.contains(SubscriptionProvider.openai.rawValue)
+            self.antigravityInMenuBar = set.contains(SubscriptionProvider.antigravity.rawValue)
+        } else {
+            self.claudeInMenuBar = true
+            self.openaiInMenuBar = true
+            self.antigravityInMenuBar = true
+        }
+
+        if let rawSource = defaults.string(forKey: Keys.mergedMenuBarSource),
+           let source = MergedMenuBarSource(rawValue: rawSource) {
+            self.mergedMenuBarSource = source
+        } else {
+            self.mergedMenuBarSource = .lowest
+        }
+
         if let raw = defaults.string(forKey: Keys.menuBarMetric),
            let mode = MenuBarMetricMode(rawValue: raw) {
             self.menuBarMetric = mode
@@ -275,6 +354,14 @@ public final class Preferences: ObservableObject {
         if openaiEnabled { list.append(SubscriptionProvider.openai.rawValue) }
         if antigravityEnabled { list.append(SubscriptionProvider.antigravity.rawValue) }
         defaults.set(list, forKey: Keys.enabledProviders)
+    }
+
+    private func saveMenuBarProviders() {
+        var list: [String] = []
+        if claudeInMenuBar { list.append(SubscriptionProvider.claude.rawValue) }
+        if openaiInMenuBar { list.append(SubscriptionProvider.openai.rawValue) }
+        if antigravityInMenuBar { list.append(SubscriptionProvider.antigravity.rawValue) }
+        defaults.set(list, forKey: Keys.menuBarProviders)
     }
 
     static var launchAgentURL: URL {

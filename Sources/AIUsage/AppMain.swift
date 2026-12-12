@@ -129,19 +129,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             guard let self else { return }
             self.ensureValidPopoverSelection()
             self.rebuildStatusItems()
-            self.updateAllStatusButtons()
             self.usageService.refresh(force: true)
         }
         .store(in: &cancellables)
 
         Publishers.CombineLatest3(
-            preferences.$menuBarMetric,
-            preferences.$showProviderGlyph,
-            preferences.$selectedAccountIDs
+            preferences.$claudeInMenuBar,
+            preferences.$openaiInMenuBar,
+            preferences.$antigravityInMenuBar
         )
         .dropFirst()
         .receive(on: RunLoop.main)
         .sink { [weak self] _, _, _ in
+            self?.rebuildStatusItems()
+        }
+        .store(in: &cancellables)
+
+        Publishers.CombineLatest4(
+            preferences.$menuBarMetric,
+            preferences.$showProviderGlyph,
+            preferences.$selectedAccountIDs,
+            preferences.$mergedMenuBarSource
+        )
+        .dropFirst()
+        .receive(on: RunLoop.main)
+        .sink { [weak self] _, _, _, _ in
             self?.updateAllStatusButtons()
         }
         .store(in: &cancellables)
@@ -153,9 +165,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
            let first = preferences.enabledProviders.first {
             preferences.selectedPopoverView = PopoverSelection(provider: first)
         }
+        if let pinned = preferences.mergedMenuBarSource.provider,
+           !preferences.isEnabled(pinned) {
+            preferences.mergedMenuBarSource = .lowest
+        }
+        if !preferences.enabledProviders.contains(where: { preferences.isShownInMenuBar($0) }),
+           let first = preferences.enabledProviders.first {
+            switch first {
+            case .claude: preferences.claudeInMenuBar = true
+            case .openai: preferences.openaiInMenuBar = true
+            case .antigravity: preferences.antigravityInMenuBar = true
+            }
+        }
     }
 
     private func rebuildStatusItems() {
+        let wasShown = popover.isShown
+        if wasShown {
+            popover.performClose(nil)
+        }
+
         for (_, item) in providerStatusItems {
             NSStatusBar.system.removeStatusItem(item)
         }
@@ -169,7 +198,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         switch preferences.menuBarLayout {
         case .separate:
             // Create in reverse order so left-to-right matches Claude, OpenAI, Antigravity
-            for provider in preferences.enabledProviders.reversed() {
+            for provider in preferences.menuBarProviders.reversed() {
                 let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
                 item.autosaveName = "AIUsage.\(provider.rawValue)"
                 if let button = item.button {
@@ -190,6 +219,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 button.identifier = NSUserInterfaceItemIdentifier("merged")
             }
             mergedStatusItem = item
+        }
+
+        updateAllStatusButtons()
+
+        if wasShown,
+           let newAnchor = mergedStatusItem?.button
+               ?? preferences.selectedPopoverView.provider.flatMap({ providerStatusItems[$0]?.button })
+               ?? preferences.menuBarProviders.first.flatMap({ providerStatusItems[$0]?.button })
+               ?? providerStatusItems.values.first?.button {
+            DispatchQueue.main.async { [weak self] in
+                self?.openPopover(from: newAnchor)
+            }
         }
     }
 
@@ -246,11 +287,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 return (provider, usageService.activeAccount(for: provider), win)
             }
 
-            if let lowest = candidates.min(by: { $0.2.clampedFraction < $1.2.clampedFraction }) {
-                let summaryLines = candidates.map { provider, account, win in
-                    let sub = (usageService.accounts(for: provider).count > 1) ? account.map { " (\($0.chipLabel))" } ?? "" : ""
-                    return "\(provider.displayName)\(sub): \(win.remainingPercent)%"
-                }.joined(separator: " · ")
+            let summaryLines = candidates.map { provider, account, win in
+                let sub = (usageService.accounts(for: provider).count > 1) ? account.map { " (\($0.chipLabel))" } ?? "" : ""
+                return "\(provider.displayName)\(sub): \(win.remainingPercent)%"
+            }.joined(separator: " · ")
+
+            if let pinnedProvider = preferences.mergedMenuBarSource.provider,
+               preferences.isEnabled(pinnedProvider) {
+                let snap = usageService.activeSnapshot(for: pinnedProvider)
+                if let win = snap?.menuBarWindow(for: metricMode) {
+                    StatusBarRenderer.configure(
+                        button: button,
+                        provider: pinnedProvider,
+                        percentText: "\(win.remainingPercent)%",
+                        health: win.healthLevel,
+                        showGlyph: showGlyph,
+                        tooltip: summaryLines.isEmpty ? "\(pinnedProvider.displayName): \(win.remainingPercent)%" : summaryLines
+                    )
+                } else if let err = snap?.errorMessage {
+                    StatusBarRenderer.configure(
+                        button: button,
+                        provider: pinnedProvider,
+                        percentText: "!",
+                        health: .critical,
+                        showGlyph: showGlyph,
+                        tooltip: "\(pinnedProvider.displayName): \(err)"
+                    )
+                } else {
+                    StatusBarRenderer.configure(
+                        button: button,
+                        provider: pinnedProvider,
+                        percentText: "…",
+                        health: .unknown,
+                        showGlyph: showGlyph,
+                        tooltip: "\(pinnedProvider.displayName): Loading…"
+                    )
+                }
+            } else if let lowest = candidates.min(by: { $0.2.clampedFraction < $1.2.clampedFraction }) {
                 StatusBarRenderer.configure(
                     button: button,
                     provider: nil,
