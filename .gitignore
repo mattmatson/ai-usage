@@ -1,0 +1,17 @@
+# SwiftPM & Xcode build outputs
+.build/
+.swiftpm/
+Package.resolved
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+DerivedData/
+
+# Packaged app bundle output
+dist/
+
+# macOS & editor files
+.DS_Store
+*.swp
+*~
+.vscode/
