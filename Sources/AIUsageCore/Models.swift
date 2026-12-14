@@ -165,7 +165,7 @@ public struct ProviderAccount: Identifiable, Hashable, Sendable {
     }
 }
 
-public enum QuotaWindowKind: String, Sendable, Equatable {
+public enum QuotaWindowKind: String, Codable, Sendable, Equatable {
     case fiveHour
     case weekly
     case other
@@ -233,7 +233,7 @@ public enum QuotaHealthLevel: Sendable, Equatable {
     }
 }
 
-public struct QuotaWindow: Identifiable, Sendable, Equatable {
+public struct QuotaWindow: Identifiable, Codable, Sendable, Equatable {
     public let id: String
     public let title: String
     public let subtitle: String?
@@ -347,7 +347,7 @@ public struct QuotaWindow: Identifiable, Sendable, Equatable {
     }
 }
 
-public struct AccountSnapshot: Sendable, Equatable {
+public struct AccountSnapshot: Codable, Sendable, Equatable {
     public let accountID: String
     public let provider: SubscriptionProvider
     public let accountLabel: String?
@@ -356,6 +356,9 @@ public struct AccountSnapshot: Sendable, Equatable {
     public let resetCreditsAvailable: Int?
     public let fetchedAt: Date
     public let errorMessage: String?
+    public let isTransientError: Bool
+    public let retryAfter: Date?
+    public let staleNotice: String?
 
     public init(
         accountID: String,
@@ -365,7 +368,10 @@ public struct AccountSnapshot: Sendable, Equatable {
         windows: [QuotaWindow],
         resetCreditsAvailable: Int?,
         fetchedAt: Date,
-        errorMessage: String?
+        errorMessage: String?,
+        isTransientError: Bool = false,
+        retryAfter: Date? = nil,
+        staleNotice: String? = nil
     ) {
         self.accountID = accountID
         self.provider = provider
@@ -375,10 +381,59 @@ public struct AccountSnapshot: Sendable, Equatable {
         self.resetCreditsAvailable = resetCreditsAvailable
         self.fetchedAt = fetchedAt
         self.errorMessage = errorMessage
+        self.isTransientError = isTransientError
+        self.retryAfter = retryAfter
+        self.staleNotice = staleNotice
     }
 
     public var isOperational: Bool {
         errorMessage == nil && !windows.isEmpty
+    }
+
+    /// Preserves the last known good quota windows during transient failures (e.g. HTTP 429 or timeouts)
+    /// while attaching a non-destructive stale notice and retry deadline.
+    public func preservingPrevious(_ previous: AccountSnapshot?) -> AccountSnapshot {
+        if isOperational {
+            return self
+        }
+        guard isTransientError, let prev = previous, !prev.windows.isEmpty else {
+            return self
+        }
+        return AccountSnapshot(
+            accountID: prev.accountID,
+            provider: prev.provider,
+            accountLabel: prev.accountLabel ?? accountLabel,
+            planLabel: prev.planLabel ?? planLabel,
+            windows: prev.windows,
+            resetCreditsAvailable: prev.resetCreditsAvailable,
+            fetchedAt: prev.fetchedAt,
+            errorMessage: nil,
+            isTransientError: true,
+            retryAfter: retryAfter,
+            staleNotice: errorMessage ?? "Temporary refresh error"
+        )
+    }
+
+    public func formattedStaleAge(at now: Date = Date()) -> String {
+        let elapsed = max(0, Int(now.timeIntervalSince(fetchedAt)))
+        if elapsed < 60 { return "just now" }
+        let minutes = elapsed / 60
+        if minutes < 60 { return "\(minutes)m ago" }
+        let hours = minutes / 60
+        let remMinutes = minutes % 60
+        if hours < 24 {
+            return remMinutes > 0 ? "\(hours)h \(remMinutes)m ago" : "\(hours)h ago"
+        }
+        return "\(hours / 24)d ago"
+    }
+
+    public func formattedRetryAfter(at now: Date = Date(), timeZone: TimeZone = .current) -> String? {
+        guard let retryAfter, retryAfter > now else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "HH:mm"
+        return formatter.string(from: retryAfter)
     }
 
     public var primaryWindows: [QuotaWindow] {

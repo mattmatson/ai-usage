@@ -12,12 +12,26 @@ public final class UsageService: ObservableObject {
 
     private let preferences: Preferences
     private var timer: Timer?
+    private var recoveryTimer: Timer?
     private var cancellables: Set<AnyCancellable> = []
     private var wakeObserver: NSObjectProtocol?
     private var refreshTask: Task<Void, Never>?
 
+    private var rateLimitUntil: [String: Date] = [:]
+    private var consecutiveRateLimits: [String: Int] = [:]
+    private var lastSuccessAt: [String: Date] = [:]
+
+    /// Anthropic's /api/oauth/usage has a strict per-account rate limit shared with Claude Code and T3 Code.
+    private static let claudeMinPassiveInterval: TimeInterval = 300
+    private static let defaultMinPopoverInterval: TimeInterval = 60
+
     public init(preferences: Preferences) {
         self.preferences = preferences
+        let cached = SnapshotDiskCache.load()
+        self.snapshotsByAccountID = cached
+        for (id, snap) in cached where snap.isOperational {
+            self.lastSuccessAt[id] = snap.fetchedAt
+        }
         reloadAccounts()
         setupObservers()
         restartTimer()
@@ -40,6 +54,7 @@ public final class UsageService: ObservableObject {
 
     deinit {
         timer?.invalidate()
+        recoveryTimer?.invalidate()
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
         }
@@ -84,18 +99,48 @@ public final class UsageService: ObservableObject {
         }
     }
 
-    public func refresh(force: Bool = true) {
-        if !force, let lastUpdated, Date().timeIntervalSince(lastUpdated) < 30 {
+    public func refresh(force: Bool = true, isBackgroundTimer: Bool = false) {
+        // Avoid cancelling an in-flight request when passively opening the popover or on timer ticks.
+        if !force && isRefreshing {
             return
         }
 
+        let now = Date()
         reloadAccounts()
-        refreshTask?.cancel()
 
         let enabledSet = Set(preferences.enabledProviders)
-        let accountsToFetch = SubscriptionProvider.allCases
+        let allEnabledAccounts = SubscriptionProvider.allCases
             .filter { enabledSet.contains($0) }
             .flatMap { accountsByProvider[$0] ?? [] }
+
+        let accountsToFetch = allEnabledAccounts.filter { account in
+            // Never re-hit an endpoint while inside an active HTTP 429 cooldown window.
+            if let blockedUntil = rateLimitUntil[account.id], blockedUntil > now {
+                return false
+            }
+            if force {
+                return true
+            }
+            guard let lastSuccess = lastSuccessAt[account.id] else {
+                return true
+            }
+            let elapsed = now.timeIntervalSince(lastSuccess)
+            if account.provider == .claude {
+                let minInterval = max(Self.claudeMinPassiveInterval, TimeInterval(preferences.refreshIntervalSeconds))
+                return elapsed >= minInterval
+            }
+            let minInterval = isBackgroundTimer
+                ? TimeInterval(max(30, preferences.refreshIntervalSeconds))
+                : Self.defaultMinPopoverInterval
+            return elapsed >= minInterval
+        }
+
+        guard !accountsToFetch.isEmpty else {
+            scheduleRecoveryTimerIfNeeded(now: now)
+            return
+        }
+
+        refreshTask?.cancel()
         let customAgyPath = preferences.customAgyPath
 
         isRefreshing = true
@@ -104,12 +149,80 @@ public final class UsageService: ObservableObject {
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self else { return }
-                for (accountID, snap) in results {
-                    self.snapshotsByAccountID[accountID] = snap
+                let completedAt = Date()
+                for (accountID, rawSnap) in results {
+                    var adjustedSnap = rawSnap
+                    if rawSnap.isOperational {
+                        self.consecutiveRateLimits[accountID] = 0
+                        self.rateLimitUntil[accountID] = nil
+                        self.lastSuccessAt[accountID] = completedAt
+                    } else if rawSnap.retryAfter != nil {
+                        let count = (self.consecutiveRateLimits[accountID] ?? 0) + 1
+                        self.consecutiveRateLimits[accountID] = count
+                        let backoffSeconds = Self.rateLimitBackoffSeconds(
+                            retryAfterDate: rawSnap.retryAfter,
+                            consecutiveCount: count,
+                            now: completedAt
+                        )
+                        let until = completedAt.addingTimeInterval(backoffSeconds)
+                        self.rateLimitUntil[accountID] = until
+                        adjustedSnap = AccountSnapshot(
+                            accountID: rawSnap.accountID,
+                            provider: rawSnap.provider,
+                            accountLabel: rawSnap.accountLabel,
+                            planLabel: rawSnap.planLabel,
+                            windows: rawSnap.windows,
+                            resetCreditsAvailable: rawSnap.resetCreditsAvailable,
+                            fetchedAt: rawSnap.fetchedAt,
+                            errorMessage: rawSnap.errorMessage,
+                            isTransientError: true,
+                            retryAfter: until,
+                            staleNotice: rawSnap.staleNotice
+                        )
+                    }
+
+                    let merged = adjustedSnap.preservingPrevious(self.snapshotsByAccountID[accountID])
+                    self.snapshotsByAccountID[accountID] = merged
                 }
-                self.lastUpdated = Date()
+
+                SnapshotDiskCache.save(self.snapshotsByAccountID)
+                self.lastUpdated = completedAt
                 self.isRefreshing = false
+                self.scheduleRecoveryTimerIfNeeded(now: completedAt)
             }
+        }
+    }
+
+    nonisolated static func rateLimitBackoffSeconds(
+        retryAfterDate: Date?,
+        consecutiveCount: Int,
+        now: Date
+    ) -> TimeInterval {
+        let exponential = min(600.0, 120.0 * pow(2.0, Double(max(0, consecutiveCount - 1))))
+        if let retryAfterDate {
+            let serverDelay = retryAfterDate.timeIntervalSince(now)
+            if serverDelay > 1 {
+                return min(900.0, max(serverDelay, 30.0))
+            }
+        }
+        return exponential
+    }
+
+    private func scheduleRecoveryTimerIfNeeded(now: Date) {
+        recoveryTimer?.invalidate()
+        recoveryTimer = nil
+
+        let upcoming = rateLimitUntil.values.filter { $0 > now }.min()
+        guard let nextRetry = upcoming else { return }
+
+        let delay = max(5.0, nextRetry.timeIntervalSince(now) + 2.0)
+        recoveryTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refresh(force: false, isBackgroundTimer: true)
+            }
+        }
+        if let recoveryTimer {
+            RunLoop.main.add(recoveryTimer, forMode: .common)
         }
     }
 
@@ -143,8 +256,8 @@ public final class UsageService: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                self?.refresh(force: true)
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                self?.refresh(force: false, isBackgroundTimer: true)
             }
         }
     }
@@ -154,7 +267,7 @@ public final class UsageService: ObservableObject {
         let interval = TimeInterval(max(30, preferences.refreshIntervalSeconds))
         timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.refresh(force: true)
+                self?.refresh(force: false, isBackgroundTimer: true)
             }
         }
         if let timer {
@@ -431,18 +544,63 @@ enum ClaudeFetcher {
             request.timeoutInterval = 12
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
-            request.setValue("claude-code/2.1.273", forHTTPHeaderField: "User-Agent")
+            request.setValue("claude-code/2.1.346", forHTTPHeaderField: "User-Agent")
             request.setValue("application/json", forHTTPHeaderField: "Accept")
 
             let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse else {
-                throw NSError(domain: "ClaudeFetcher", code: -1, userInfo: [NSLocalizedDescriptionKey: "Invalid HTTP response."])
+                return AccountSnapshot(
+                    accountID: account.id,
+                    provider: .claude,
+                    accountLabel: accountEmail ?? account.label,
+                    planLabel: "Claude",
+                    windows: [],
+                    resetCreditsAvailable: nil,
+                    fetchedAt: now,
+                    errorMessage: "Invalid HTTP response.",
+                    isTransientError: true
+                )
             }
             if http.statusCode == 401 || http.statusCode == 403 {
-                throw NSError(domain: "ClaudeFetcher", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Session expired. Re-run `claude` for this account."])
+                return AccountSnapshot(
+                    accountID: account.id,
+                    provider: .claude,
+                    accountLabel: accountEmail ?? account.label,
+                    planLabel: "Claude",
+                    windows: [],
+                    resetCreditsAvailable: nil,
+                    fetchedAt: now,
+                    errorMessage: "Session expired. Re-run `claude` for this account.",
+                    isTransientError: false
+                )
+            }
+            if http.statusCode == 429 {
+                let retryDate = RateLimitParser.parseRetryAfter(from: http, now: now) ?? now.addingTimeInterval(120)
+                return AccountSnapshot(
+                    accountID: account.id,
+                    provider: .claude,
+                    accountLabel: accountEmail ?? account.label,
+                    planLabel: "Claude",
+                    windows: [],
+                    resetCreditsAvailable: nil,
+                    fetchedAt: now,
+                    errorMessage: "Rate limited by Anthropic (HTTP 429).",
+                    isTransientError: true,
+                    retryAfter: retryDate
+                )
             }
             guard (200..<300).contains(http.statusCode) else {
-                throw NSError(domain: "ClaudeFetcher", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Anthropic API returned HTTP \(http.statusCode)."])
+                return AccountSnapshot(
+                    accountID: account.id,
+                    provider: .claude,
+                    accountLabel: accountEmail ?? account.label,
+                    planLabel: "Claude",
+                    windows: [],
+                    resetCreditsAvailable: nil,
+                    fetchedAt: now,
+                    errorMessage: "Anthropic API returned HTTP \(http.statusCode).",
+                    isTransientError: http.statusCode >= 500
+                )
             }
 
             return try parseUsageJSON(
@@ -461,7 +619,8 @@ enum ClaudeFetcher {
                 windows: [],
                 resetCreditsAvailable: nil,
                 fetchedAt: now,
-                errorMessage: error.localizedDescription
+                errorMessage: error.localizedDescription,
+                isTransientError: error is URLError
             )
         }
     }
@@ -731,13 +890,58 @@ enum OpenAIFetcher {
 
             let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse else {
-                throw NSError(domain: "OpenAIFetcher", code: -1, userInfo: [NSLocalizedDescriptionKey: "Invalid HTTP response."])
+                return AccountSnapshot(
+                    accountID: account.id,
+                    provider: .openai,
+                    accountLabel: account.email ?? account.label,
+                    planLabel: "OpenAI",
+                    windows: [],
+                    resetCreditsAvailable: nil,
+                    fetchedAt: now,
+                    errorMessage: "Invalid HTTP response.",
+                    isTransientError: true
+                )
             }
             if http.statusCode == 401 || http.statusCode == 403 {
-                throw NSError(domain: "OpenAIFetcher", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "OpenAI session expired. Re-authenticate this account."])
+                return AccountSnapshot(
+                    accountID: account.id,
+                    provider: .openai,
+                    accountLabel: account.email ?? account.label,
+                    planLabel: "OpenAI",
+                    windows: [],
+                    resetCreditsAvailable: nil,
+                    fetchedAt: now,
+                    errorMessage: "OpenAI session expired. Re-authenticate this account.",
+                    isTransientError: false
+                )
+            }
+            if http.statusCode == 429 {
+                let retryDate = RateLimitParser.parseRetryAfter(from: http, now: now) ?? now.addingTimeInterval(120)
+                return AccountSnapshot(
+                    accountID: account.id,
+                    provider: .openai,
+                    accountLabel: account.email ?? account.label,
+                    planLabel: "OpenAI",
+                    windows: [],
+                    resetCreditsAvailable: nil,
+                    fetchedAt: now,
+                    errorMessage: "Rate limited by OpenAI (HTTP 429).",
+                    isTransientError: true,
+                    retryAfter: retryDate
+                )
             }
             guard (200..<300).contains(http.statusCode) else {
-                throw NSError(domain: "OpenAIFetcher", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "OpenAI API returned HTTP \(http.statusCode)."])
+                return AccountSnapshot(
+                    accountID: account.id,
+                    provider: .openai,
+                    accountLabel: account.email ?? account.label,
+                    planLabel: "OpenAI",
+                    windows: [],
+                    resetCreditsAvailable: nil,
+                    fetchedAt: now,
+                    errorMessage: "OpenAI API returned HTTP \(http.statusCode).",
+                    isTransientError: http.statusCode >= 500
+                )
             }
 
             return try parseUsageJSON(data, account: account, now: now)
@@ -750,7 +954,8 @@ enum OpenAIFetcher {
                 windows: [],
                 resetCreditsAvailable: nil,
                 fetchedAt: now,
-                errorMessage: error.localizedDescription
+                errorMessage: error.localizedDescription,
+                isTransientError: error is URLError
             )
         }
     }
@@ -977,6 +1182,8 @@ enum AntigravityFetcher {
 
             return try parseUsageJSON(output.stdout, account: account, now: now)
         } catch {
+            let nsErr = error as NSError
+            let isSignInError = error.localizedDescription.localizedCaseInsensitiveContains("sign in") || nsErr.code == -2
             return AccountSnapshot(
                 accountID: account.id,
                 provider: .antigravity,
@@ -985,7 +1192,8 @@ enum AntigravityFetcher {
                 windows: [],
                 resetCreditsAvailable: nil,
                 fetchedAt: now,
-                errorMessage: error.localizedDescription
+                errorMessage: error.localizedDescription,
+                isTransientError: !isSignInError
             )
         }
     }
@@ -1074,5 +1282,92 @@ enum AntigravityFetcher {
             fetchedAt: now,
             errorMessage: windows.isEmpty ? "No quota buckets returned." : nil
         )
+    }
+}
+
+// MARK: - Rate-Limit Header Parser & Non-Secret Snapshot Disk Cache
+
+enum RateLimitParser {
+    private static let httpDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        return f
+    }()
+
+    static func parseRetryAfter(from response: HTTPURLResponse, now: Date = Date()) -> Date? {
+        guard let raw = response.value(forHTTPHeaderField: "Retry-After")?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return nil
+        }
+        if let seconds = Double(raw), seconds.isFinite, seconds > 0 {
+            return now.addingTimeInterval(min(seconds, 3600))
+        }
+        if let date = httpDateFormatter.date(from: raw), date > now {
+            return date
+        }
+        return nil
+    }
+}
+
+enum SnapshotDiskCache {
+    private static let maxAgeSeconds: TimeInterval = 24 * 3600
+
+    static var defaultURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Caches/AIUsage/snapshots.json")
+    }
+
+    static func load(from url: URL = defaultURL, now: Date = Date()) -> [String: AccountSnapshot] {
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode([String: AccountSnapshot].self, from: data) else {
+            return [:]
+        }
+        var valid: [String: AccountSnapshot] = [:]
+        for (id, snap) in decoded {
+            guard !snap.windows.isEmpty,
+                  now.timeIntervalSince(snap.fetchedAt) <= maxAgeSeconds else {
+                continue
+            }
+            valid[id] = AccountSnapshot(
+                accountID: snap.accountID,
+                provider: snap.provider,
+                accountLabel: snap.accountLabel,
+                planLabel: snap.planLabel,
+                windows: snap.windows,
+                resetCreditsAvailable: snap.resetCreditsAvailable,
+                fetchedAt: snap.fetchedAt,
+                errorMessage: nil
+            )
+        }
+        return valid
+    }
+
+    static func save(_ snapshots: [String: AccountSnapshot], to url: URL = defaultURL) {
+        let operationalOnly = snapshots.compactMapValues { snap -> AccountSnapshot? in
+            guard !snap.windows.isEmpty else { return nil }
+            return AccountSnapshot(
+                accountID: snap.accountID,
+                provider: snap.provider,
+                accountLabel: snap.accountLabel,
+                planLabel: snap.planLabel,
+                windows: snap.windows,
+                resetCreditsAvailable: snap.resetCreditsAvailable,
+                fetchedAt: snap.fetchedAt,
+                errorMessage: nil
+            )
+        }
+        guard !operationalOnly.isEmpty else { return }
+        do {
+            let fm = FileManager.default
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(operationalOnly)
+            try data.write(to: url, options: .atomic)
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        } catch {
+            // Best-effort cache; ignore disk write errors.
+        }
     }
 }

@@ -497,7 +497,8 @@ private struct ProviderSectionView: View {
 
             if let snapshot {
                 if let error = snapshot.errorMessage, snapshot.windows.isEmpty {
-                    ErrorCardView(message: error)
+                    let retryNote = snapshot.formattedRetryAfter(at: now).map { " Will retry automatically at \($0)." } ?? ""
+                    ErrorCardView(message: "\(error)\(retryNote)")
                 } else {
                     ForEach(snapshot.primaryWindows) { window in
                         QuotaCardView(window: window, now: now, compact: false)
@@ -531,6 +532,28 @@ private struct ProviderSectionView: View {
                         .overlay(
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
                                 .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.75)
+                        )
+                    }
+
+                    if let staleNotice = snapshot.staleNotice {
+                        let age = snapshot.formattedStaleAge(at: now)
+                        let retryText = snapshot.formattedRetryAfter(at: now).map { " · retrying at \($0)" } ?? ""
+                        let shortReason = staleNotice.localizedCaseInsensitiveContains("rate limited") ? "Rate limited" : staleNotice
+                        HStack(spacing: 5) {
+                            Image(systemName: "clock.arrow.circlepath")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                            Text("\(shortReason) · cached \(age)\(retryText)")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(Color.primary.opacity(0.035))
                         )
                     }
                 }

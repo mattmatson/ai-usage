@@ -256,7 +256,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 if let win {
                     percentText = "\(win.remainingPercent)%"
                     health = win.healthLevel
-                    tooltip = "\(provider.displayName)\(accountSuffix): \(win.title) \(win.remainingPercent)% left"
+                    if let snap, snap.staleNotice != nil {
+                        let age = snap.formattedStaleAge()
+                        tooltip = "\(provider.displayName)\(accountSuffix): \(win.title) \(win.remainingPercent)% left (cached \(age))"
+                    } else {
+                        tooltip = "\(provider.displayName)\(accountSuffix): \(win.title) \(win.remainingPercent)% left"
+                    }
                 } else if let err = snap?.errorMessage {
                     percentText = "!"
                     health = .critical
