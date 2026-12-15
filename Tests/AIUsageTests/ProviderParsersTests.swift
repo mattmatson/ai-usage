@@ -72,6 +72,41 @@ final class ProviderParsersTests: XCTestCase {
         XCTAssertEqual(snap.secondaryWindows[0].remainingPercent, 99)
     }
 
+    func testClaudeCLIStreamOutputParsing() throws {
+        let ndjson = """
+        {"type":"control_response","response":{"subtype":"success","request_id":"1","response":{"commands":[]}}}
+        {"type":"control_response","response":{"subtype":"success","request_id":"2","response":{"subscription_type":"max","rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":0,"utilization_precise":0,"resets_at":null},"seven_day":{"utilization":35,"utilization_precise":34.7,"resets_at":"2026-12-15T11:00:00.399830+00:00"},"limits":[{"kind":"weekly_scoped","percent":6,"percent_precise":5.7,"resets_at":"2026-12-15T11:00:00.400002+00:00","scope":{"model":{"display_name":"Fable"}}}],"model_scoped":[{"display_name":"Fable","utilization":6,"utilization_precise":5.7,"resets_at":"2026-12-15T11:00:00.400002+00:00"}]}}}}
+        """
+
+        let account = ProviderAccount(
+            id: "claude:default",
+            provider: .claude,
+            label: "Default",
+            email: "alex@example.com",
+            workspaceLabel: nil,
+            primarySource: .claudeDefault,
+            fallbackSources: [],
+            isCustom: false
+        )
+
+        let snap = try XCTUnwrap(ClaudeFetcher.parseCLIStreamOutput(
+            Data(ndjson.utf8),
+            account: account,
+            accountEmail: "alex@example.com",
+            now: fixedNow
+        ))
+
+        XCTAssertTrue(snap.isOperational)
+        XCTAssertEqual(snap.planLabel, "Claude Max")
+        XCTAssertEqual(snap.primaryWindows.count, 2)
+        XCTAssertEqual(snap.primaryWindows[0].remainingPercent, 100)
+        XCTAssertEqual(snap.primaryWindows[1].remainingPercent, 65)
+        // Duplicate Fable entry across `limits` and `model_scoped` is deduplicated
+        XCTAssertEqual(snap.secondaryWindows.count, 1)
+        XCTAssertEqual(snap.secondaryWindows[0].title, "Fable")
+        XCTAssertEqual(snap.secondaryWindows[0].remainingPercent, 94)
+    }
+
     func testOpenAIUsageJSONParsingSortsFiveHourBeforeWeeklyAndParsesCredits() throws {
         let json = """
         {

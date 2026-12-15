@@ -202,7 +202,7 @@ public final class UsageService: ObservableObject {
         if let retryAfterDate {
             let serverDelay = retryAfterDate.timeIntervalSince(now)
             if serverDelay > 1 {
-                return min(900.0, max(serverDelay, 30.0))
+                return min(3600.0, max(serverDelay, 30.0))
             }
         }
         return exponential
@@ -351,6 +351,8 @@ private enum ProcessRunner {
         executable: String,
         arguments: [String],
         environment: [String: String]? = nil,
+        stdinData: Data? = nil,
+        currentDirectoryURL: URL? = nil,
         timeoutSeconds: TimeInterval = 15
     ) async throws -> Output {
         try await withCheckedThrowingContinuation { continuation in
@@ -361,12 +363,16 @@ private enum ProcessRunner {
                 if let environment {
                     process.environment = environment
                 }
+                if let currentDirectoryURL {
+                    process.currentDirectoryURL = currentDirectoryURL
+                }
 
                 let stdoutPipe = Pipe()
                 let stderrPipe = Pipe()
+                let stdinPipe: Pipe? = stdinData != nil ? Pipe() : nil
                 process.standardOutput = stdoutPipe
                 process.standardError = stderrPipe
-                process.standardInput = FileHandle.nullDevice
+                process.standardInput = stdinPipe ?? FileHandle.nullDevice
 
                 let lock = NSLock()
                 var resumed = false
@@ -398,6 +404,13 @@ private enum ProcessRunner {
                     timer.cancel()
                     finish(.failure(error))
                     return
+                }
+
+                if let stdinPipe, let stdinData {
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        try? stdinPipe.fileHandleForWriting.write(contentsOf: stdinData)
+                        try? stdinPipe.fileHandleForWriting.close()
+                    }
                 }
 
                 // Read stdout and stderr concurrently to avoid pipe-buffer stalls.
@@ -472,24 +485,82 @@ enum ClaudeFetcher {
             }
         }
 
+        struct ModelScopedItem: Decodable {
+            let displayName: String?
+            let utilization: Double?
+            let utilizationPrecise: Double?
+            let resetsAt: String?
+
+            enum CodingKeys: String, CodingKey {
+                case displayName = "display_name"
+                case utilization
+                case utilizationPrecise = "utilization_precise"
+                case resetsAt = "resets_at"
+            }
+        }
+
         let fiveHour: Bucket?
         let sevenDay: Bucket?
         let limits: [ScopedLimit]?
+        let modelScoped: [ModelScopedItem]?
 
         enum CodingKeys: String, CodingKey {
             case fiveHour = "five_hour"
             case sevenDay = "seven_day"
             case limits
+            case modelScoped = "model_scoped"
         }
+    }
+
+    private struct CLIControlEnvelope: Decodable {
+        struct ResponseWrapper: Decodable {
+            struct UsagePayload: Decodable {
+                let subscriptionType: String?
+                let rateLimitsAvailable: Bool?
+                let rateLimits: ClaudeUsageAPIResponse?
+
+                enum CodingKeys: String, CodingKey {
+                    case subscriptionType = "subscription_type"
+                    case rateLimitsAvailable = "rate_limits_available"
+                    case rateLimits = "rate_limits"
+                }
+            }
+
+            let subtype: String?
+            let requestId: String?
+            let response: UsagePayload?
+
+            enum CodingKeys: String, CodingKey {
+                case subtype
+                case requestId = "request_id"
+                case response
+            }
+        }
+
+        let type: String?
+        let response: ResponseWrapper?
     }
 
     private struct ClaudeCredentialsPayload: Decodable {
         struct OAuth: Decodable {
             let accessToken: String?
             let subscriptionType: String?
+            let expiresAt: Double?
         }
         let claudeAiOauth: OAuth?
         let accessToken: String?
+    }
+
+    private static func resolveClaudeBinary() -> String? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return AccountDiscovery.resolveBinary(named: "claude", extra: [
+            "\(home)/.local/share/pi-node/current/bin/claude",
+            "\(home)/.local/bin/claude",
+            "\(home)/.claude/local/claude",
+            "\(home)/.homebrew/bin/claude",
+            "/opt/homebrew/bin/claude",
+            "/usr/local/bin/claude"
+        ])
     }
 
     static func fetch(
@@ -506,8 +577,29 @@ enum ClaudeFetcher {
         }()
         let accountEmail = AccountDiscovery.readClaudeEmail(configJsonURL: configURL) ?? account.email
 
+        // 1. Prefer official Claude CLI `get_usage` control request: automatically refreshes expired
+        // OAuth tokens in Keychain and avoids direct /api/oauth/usage 429 rate-limit loops.
+        if let cliSnap = await fetchViaCLI(account: account, configDir: configDir, accountEmail: accountEmail, now: now),
+           cliSnap.isOperational {
+            return cliSnap
+        }
+
+        // 2. Fallback to direct OAuth endpoint when Claude CLI is unavailable.
         do {
-            let (token, subscriptionType) = try await loadCredentials(configDir: configDir)
+            let (token, subscriptionType, isExpired) = try await loadCredentials(configDir: configDir, now: now)
+            if isExpired {
+                return AccountSnapshot(
+                    accountID: account.id,
+                    provider: .claude,
+                    accountLabel: accountEmail ?? account.label,
+                    planLabel: "Claude",
+                    windows: [],
+                    resetCreditsAvailable: nil,
+                    fetchedAt: now,
+                    errorMessage: "Claude OAuth token expired. Run `claude` to refresh sign-in.",
+                    isTransientError: false
+                )
+            }
             return await fetchWithToken(
                 account: account,
                 token: token,
@@ -528,6 +620,93 @@ enum ClaudeFetcher {
                 errorMessage: error.localizedDescription
             )
         }
+    }
+
+    private static func fetchViaCLI(
+        account: ProviderAccount,
+        configDir: String?,
+        accountEmail: String?,
+        now: Date
+    ) async -> AccountSnapshot? {
+        guard let claudePath = resolveClaudeBinary() else {
+            return nil
+        }
+
+        var env = ProcessInfo.processInfo.environment
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let extraPaths = [
+            "\(home)/.local/share/pi-node/current/bin",
+            "\(home)/.local/bin",
+            "\(home)/.homebrew/bin",
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "/usr/bin",
+            "/bin"
+        ]
+        let currentPath = env["PATH"] ?? ""
+        env["PATH"] = (extraPaths + [currentPath]).filter { !$0.isEmpty }.joined(separator: ":")
+        if let configDir {
+            env["CLAUDE_CONFIG_DIR"] = (configDir as NSString).expandingTildeInPath
+        }
+
+        let stdinLines = [
+            "{\"type\":\"control_request\",\"request_id\":\"1\",\"request\":{\"subtype\":\"initialize\"}}",
+            "{\"type\":\"control_request\",\"request_id\":\"2\",\"request\":{\"subtype\":\"get_usage\",\"skip_behaviors\":true}}"
+        ].joined(separator: "\n") + "\n"
+
+        guard let output = try? await ProcessRunner.run(
+            executable: claudePath,
+            arguments: [
+                "--input-format", "stream-json",
+                "--output-format", "stream-json",
+                "--verbose",
+                "--no-session-persistence",
+                "--setting-sources", "user"
+            ],
+            environment: env,
+            stdinData: Data(stdinLines.utf8),
+            currentDirectoryURL: FileManager.default.temporaryDirectory,
+            timeoutSeconds: 15
+        ), output.exitCode == 0 else {
+            return nil
+        }
+
+        return parseCLIStreamOutput(
+            output.stdout,
+            account: account,
+            accountEmail: accountEmail,
+            now: now
+        )
+    }
+
+    static func parseCLIStreamOutput(
+        _ data: Data,
+        account: ProviderAccount,
+        accountEmail: String?,
+        now: Date = Date()
+    ) -> AccountSnapshot? {
+        let text = String(decoding: data, as: UTF8.self)
+        for line in text.split(whereSeparator: \.isNewline) {
+            guard let lineData = String(line).data(using: .utf8),
+                  let envelope = try? JSONDecoder().decode(CLIControlEnvelope.self, from: lineData),
+                  envelope.type == "control_response",
+                  let wrapper = envelope.response,
+                  wrapper.requestId == "2",
+                  wrapper.subtype == "success",
+                  let payload = wrapper.response,
+                  payload.rateLimitsAvailable == true,
+                  let rateLimits = payload.rateLimits else {
+                continue
+            }
+            return buildSnapshot(
+                from: rateLimits,
+                account: account,
+                accountEmail: accountEmail,
+                subscriptionType: payload.subscriptionType,
+                now: now
+            )
+        }
+        return nil
     }
 
     static func fetchWithToken(
@@ -633,6 +812,22 @@ enum ClaudeFetcher {
         now: Date = Date()
     ) throws -> AccountSnapshot {
         let decoded = try JSONDecoder().decode(ClaudeUsageAPIResponse.self, from: data)
+        return buildSnapshot(
+            from: decoded,
+            account: account,
+            accountEmail: accountEmail,
+            subscriptionType: subscriptionType,
+            now: now
+        )
+    }
+
+    private static func buildSnapshot(
+        from decoded: ClaudeUsageAPIResponse,
+        account: ProviderAccount,
+        accountEmail: String?,
+        subscriptionType: String?,
+        now: Date
+    ) -> AccountSnapshot {
         var windows: [QuotaWindow] = []
 
         if let fiveHour = decoded.fiveHour, let used = fiveHour.effectiveUsedPercent {
@@ -663,12 +858,35 @@ enum ClaudeFetcher {
             ))
         }
 
+        var addedScopedNames: Set<String> = []
         if let scopedLimits = decoded.limits {
             for item in scopedLimits where item.kind == "weekly_scoped" {
                 guard let modelName = item.scope?.model?.displayName,
                       let used = item.percentPrecise ?? item.percent else { continue }
+                let key = modelName.lowercased()
+                guard addedScopedNames.insert(key).inserted else { continue }
                 windows.append(QuotaWindow(
-                    id: "\(account.id)-scoped-\(modelName.lowercased())",
+                    id: "\(account.id)-scoped-\(key)",
+                    title: modelName,
+                    subtitle: nil,
+                    badge: "Weekly",
+                    windowKind: .weekly,
+                    windowDurationSeconds: 7 * 86400,
+                    remainingFraction: max(0, min(1, (100.0 - used) / 100.0)),
+                    resetDate: ISO8601DateParser.parse(item.resetsAt),
+                    isSecondaryPool: true
+                ))
+            }
+        }
+
+        if let modelScoped = decoded.modelScoped {
+            for item in modelScoped {
+                guard let modelName = item.displayName,
+                      let used = item.utilizationPrecise ?? item.utilization else { continue }
+                let key = modelName.lowercased()
+                guard addedScopedNames.insert(key).inserted else { continue }
+                windows.append(QuotaWindow(
+                    id: "\(account.id)-scoped-\(key)",
                     title: modelName,
                     subtitle: nil,
                     badge: "Weekly",
@@ -699,7 +917,7 @@ enum ClaudeFetcher {
         )
     }
 
-    private static func loadCredentials(configDir: String?) async throws -> (String, String?) {
+    private static func loadCredentials(configDir: String?, now: Date) async throws -> (String, String?, Bool) {
         let serviceNames: [String]
         let fileURL: URL
 
@@ -726,14 +944,14 @@ enum ClaudeFetcher {
                 timeoutSeconds: 6
             ), output.exitCode == 0 {
                 let raw = String(decoding: output.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                if let parsed = parseCredentials(raw.data(using: .utf8)) {
+                if let parsed = parseCredentials(raw.data(using: .utf8), now: now) {
                     return parsed
                 }
             }
         }
 
         // 2. Credentials file fallback
-        if let parsed = parseCredentials(try? Data(contentsOf: fileURL)) {
+        if let parsed = parseCredentials(try? Data(contentsOf: fileURL), now: now) {
             return parsed
         }
 
@@ -743,14 +961,21 @@ enum ClaudeFetcher {
         throw NSError(domain: "ClaudeFetcher", code: -2, userInfo: [NSLocalizedDescriptionKey: hint])
     }
 
-    private static func parseCredentials(_ data: Data?) -> (String, String?)? {
+    private static func parseCredentials(_ data: Data?, now: Date) -> (String, String?, Bool)? {
         guard let data,
               let payload = try? JSONDecoder().decode(ClaudeCredentialsPayload.self, from: data),
               let token = payload.claudeAiOauth?.accessToken ?? payload.accessToken,
               !token.isEmpty else {
             return nil
         }
-        return (token, payload.claudeAiOauth?.subscriptionType)
+        let isExpired: Bool
+        if let rawExp = payload.claudeAiOauth?.expiresAt, rawExp > 0 {
+            let expSec = rawExp > 10_000_000_000 ? rawExp / 1000.0 : rawExp
+            isExpired = Date(timeIntervalSince1970: expSec) <= now
+        } else {
+            isExpired = false
+        }
+        return (token, payload.claudeAiOauth?.subscriptionType, isExpired)
     }
 
     private static func sha256Prefix8(_ input: String) -> String {
@@ -1346,9 +1571,10 @@ enum SnapshotDiskCache {
     }
 
     static func save(_ snapshots: [String: AccountSnapshot], to url: URL = defaultURL) {
-        let operationalOnly = snapshots.compactMapValues { snap -> AccountSnapshot? in
-            guard !snap.windows.isEmpty else { return nil }
-            return AccountSnapshot(
+        var merged = load(from: url)
+        for (id, snap) in snapshots {
+            guard !snap.windows.isEmpty else { continue }
+            merged[id] = AccountSnapshot(
                 accountID: snap.accountID,
                 provider: snap.provider,
                 accountLabel: snap.accountLabel,
@@ -1359,11 +1585,11 @@ enum SnapshotDiskCache {
                 errorMessage: nil
             )
         }
-        guard !operationalOnly.isEmpty else { return }
+        guard !merged.isEmpty else { return }
         do {
             let fm = FileManager.default
             try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let data = try JSONEncoder().encode(operationalOnly)
+            let data = try JSONEncoder().encode(merged)
             try data.write(to: url, options: .atomic)
             try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         } catch {

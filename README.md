@@ -81,7 +81,7 @@ All credentials stay local and are read strictly on demand when polling usage en
 
 | Provider | Usage Source | Auto-Discovered Accounts |
 | --- | --- | --- |
-| **Anthropic (Claude)** | `GET https://api.anthropic.com/api/oauth/usage` | Default Claude Code Keychain item (`Claude Code-credentials` / `~/.claude/.credentials.json`) + sibling `~/.claude-*` config directories |
+| **Anthropic (Claude)** | `claude` CLI `get_usage` (auto-refreshes OAuth tokens; falls back to `GET https://api.anthropic.com/api/oauth/usage`) | Default Claude Code Keychain item (`Claude Code-credentials` / `~/.claude/.credentials.json`) + sibling `~/.claude-*` config directories |
 | **OpenAI (Codex)** | `GET https://chatgpt.com/backend-api/wham/usage` | `~/.codex/auth.json`, `~/Library/Application Support/CodexBar/managed-codex-accounts.json`, and active entries in `~/.opencodex/codex-accounts.json` (deduplicated by ChatGPT `account_id`, ranked by token freshness with automatic fallback) |
 | **Antigravity (Gemini)** | `agy usage --json` | Default `agy` login + isolated T3 Antigravity profile directories containing `antigravity-acp/antigravity-oauth-token` |
 

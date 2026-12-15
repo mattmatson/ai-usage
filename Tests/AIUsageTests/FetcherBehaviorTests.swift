@@ -223,6 +223,10 @@ final class FetcherBehaviorTests: XCTestCase {
 
         let serverHint = now.addingTimeInterval(310)
         XCTAssertEqual(UsageService.rateLimitBackoffSeconds(retryAfterDate: serverHint, consecutiveCount: 1, now: now), 310, accuracy: 0.1)
+
+        // Long server Retry-After (e.g. ~1 hour from Anthropic) must be honored rather than truncated to 15 min
+        let longServerHint = now.addingTimeInterval(3524)
+        XCTAssertEqual(UsageService.rateLimitBackoffSeconds(retryAfterDate: longServerHint, consecutiveCount: 1, now: now), 3524, accuracy: 0.1)
     }
 
     func testSnapshotDiskCachePersistsOperationalSnapshotsAndSkipsExpiredOrError() throws {
@@ -285,6 +289,37 @@ final class FetcherBehaviorTests: XCTestCase {
         XCTAssertEqual(loaded["claude:default"]?.windows.first?.remainingPercent, 85)
         XCTAssertNil(loaded["openai:old"])
         XCTAssertNil(loaded["antigravity:err"])
+
+        // Saving a later batch where Claude is errored must NOT delete Claude's previously cached snapshot on disk
+        let openaiFresh = AccountSnapshot(
+            accountID: "openai:fresh",
+            provider: .openai,
+            accountLabel: "alex@example.com",
+            planLabel: "Pro Lite",
+            windows: fresh.windows,
+            resetCreditsAvailable: nil,
+            fetchedAt: now,
+            errorMessage: nil
+        )
+        let claudeErrored = AccountSnapshot(
+            accountID: "claude:default",
+            provider: .claude,
+            accountLabel: "alex@example.com",
+            planLabel: "Claude",
+            windows: [],
+            resetCreditsAvailable: nil,
+            fetchedAt: now,
+            errorMessage: "HTTP 429"
+        )
+        SnapshotDiskCache.save([
+            "openai:fresh": openaiFresh,
+            "claude:default": claudeErrored
+        ], to: tmpFile)
+
+        let merged = SnapshotDiskCache.load(from: tmpFile, now: now)
+        XCTAssertEqual(merged.count, 2)
+        XCTAssertEqual(merged["claude:default"]?.windows.first?.remainingPercent, 85)
+        XCTAssertEqual(merged["openai:fresh"]?.windows.first?.remainingPercent, 85)
     }
 
     private func makeMockSession(
